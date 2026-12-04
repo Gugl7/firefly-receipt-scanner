@@ -3,6 +3,7 @@ import base64
 import json
 import os
 import re
+import secrets
 import shutil
 import sys
 import tempfile
@@ -17,7 +18,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
@@ -72,6 +73,35 @@ def sanitize_filename(name: str) -> str:
     return name[:50] or "receipt"
 
 
+def safe_batch_id(value: str | None) -> str:
+    """Return the canonical UUID string, or "" if value is not a UUID (blocks path traversal)."""
+    try:
+        return str(uuid.UUID(value or ""))
+    except ValueError:
+        return ""
+
+
+ALLOWED_UPLOAD_EXTS = {
+    ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".pdf", ".csv",
+}
+ALLOWED_UPLOAD_TYPES = {"application/pdf", "text/csv", "application/vnd.ms-excel"}
+
+
+def check_uploads(uploads: list[UploadFile | None]) -> tuple[int, str] | None:
+    """Return (status, message) for the first upload that is too large or of an unsupported type."""
+    max_mb = get_settings().max_upload_mb
+    for f in uploads:
+        if not f or not f.filename:
+            continue
+        ext = os.path.splitext(f.filename)[1].lower()
+        ctype = (f.content_type or "").lower()
+        if not (ext in ALLOWED_UPLOAD_EXTS or ctype.startswith("image/") or ctype in ALLOWED_UPLOAD_TYPES):
+            return 415, f"Unsupported file type: {f.filename}. Upload images, PDFs or CSV files."
+        if (f.size or 0) > max_mb * 1024 * 1024:
+            return 413, f"{f.filename} is larger than {max_mb} MB."
+    return None
+
+
 def cleanup_old_batches(max_age_seconds: int = 7200):
     """Remove batch directories older than max_age_seconds (default 2 hours)."""
     base_dir = os.path.join(tempfile.gettempdir(), "receipt_scanner")
@@ -114,6 +144,28 @@ if not test_firefly_connection():
 # Add trusted host middleware to handle forwarded headers
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["*"])
 
+
+@app.middleware("http")
+async def require_password(request: Request, call_next):
+    """HTTP Basic auth when APP_PASSWORD is set (any username). Static assets stay public."""
+    password = get_settings().app_password
+    if password and not request.url.path.startswith("/static/"):
+        given = ""
+        header = request.headers.get("authorization", "")
+        if header[:6].lower() == "basic ":
+            try:
+                given = base64.b64decode(header[6:]).decode().partition(":")[2]
+            except Exception:
+                given = ""
+        if not secrets.compare_digest(given.encode(), password.encode()):
+            return Response(
+                "Authentication required",
+                status_code=401,
+                headers={"WWW-Authenticate": 'Basic realm="Receipt Scanner"'},
+            )
+    return await call_next(request)
+
+
 # Create a static directory if it doesn't exist
 os.makedirs("app/static", exist_ok=True)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
@@ -125,13 +177,14 @@ templates = Jinja2Templates(directory="app/templates")
 @app.get("/", response_class=HTMLResponse)
 async def root(request: Request, cancel_batch: str | None = None):
     """Serve a simple HTML form for uploading receipts."""
+    cancel_batch = safe_batch_id(cancel_batch)
     if cancel_batch:
         batch_dir = os.path.join(tempfile.gettempdir(), "receipt_scanner", cancel_batch)
         shutil.rmtree(batch_dir, ignore_errors=True)
         print(f"Batch {cancel_batch} cancelled and cleaned up.")
 
     # Fetch asset accounts from Firefly III
-    asset_accounts = get_firefly_asset_accounts()
+    asset_accounts = await asyncio.to_thread(get_firefly_asset_accounts)
 
     # If no accounts were fetched, use a default
     if not asset_accounts:
@@ -166,8 +219,17 @@ async def extract_receipt(
     try:
         cleanup_old_batches()
 
+        upload_error = check_uploads([*files, file, csv_file])
+        if upload_error:
+            status, message = upload_error
+            return templates.TemplateResponse(
+                "error.html",
+                {"request": request, "error_message": message},
+                status_code=status,
+            )
+
         # Determine default source account from Firefly III
-        asset_accounts = get_firefly_asset_accounts() or ["Cash wallet"]
+        asset_accounts = await asyncio.to_thread(get_firefly_asset_accounts) or ["Cash wallet"]
         chosen_account = (
             source_account.strip()
             if source_account and source_account.strip()
@@ -218,7 +280,7 @@ async def extract_receipt(
                         json.dump(enriched, f_out, ensure_ascii=False)
 
                 first_tx = enriched_txs[0]
-                duplicates = check_duplicate_transactions(
+                duplicates = await asyncio.to_thread(check_duplicate_transactions,
                     first_tx.get("date", ""),
                     first_tx.get("amount", 0.0),
                     first_tx.get("store_name", ""),
@@ -244,7 +306,7 @@ async def extract_receipt(
             single_tx = enrich_extracted_data_accounts(
                 extracted_txs[0], asset_accounts, source_account
             )
-            duplicates = check_duplicate_transactions(
+            duplicates = await asyncio.to_thread(check_duplicate_transactions,
                 single_tx.get("date", ""),
                 single_tx.get("amount", 0.0),
                 single_tx.get("store_name", ""),
@@ -300,7 +362,7 @@ async def extract_receipt(
 
             csv_prompt = (csv_system_prompt or system_prompt or "").strip()
 
-            parsed_txs = parse_csv_transactions(
+            parsed_txs = await asyncio.to_thread(parse_csv_transactions,
                 csv_bytes,
                 default_account=effective_account,
                 asset_accounts=asset_accounts,
@@ -334,8 +396,8 @@ async def extract_receipt(
                         refine_csv_transactions_with_llm(
                             parsed_txs,
                             system_prompt=csv_prompt,
-                            categories=get_firefly_categories(),
-                            budgets=get_firefly_budgets(),
+                            categories=await asyncio.to_thread(get_firefly_categories),
+                            budgets=await asyncio.to_thread(get_firefly_budgets),
                             asset_accounts=asset_accounts,
                         ),
                         timeout=20.0,
@@ -374,7 +436,7 @@ async def extract_receipt(
                     json.dump(tx_data, f_out, ensure_ascii=False)
 
             first_tx = parsed_txs[0]
-            duplicates = check_duplicate_transactions(
+            duplicates = await asyncio.to_thread(check_duplicate_transactions,
                 first_tx.get("date", ""),
                 first_tx.get("amount", 0.0),
                 first_tx.get("store_name", ""),
@@ -465,7 +527,7 @@ async def extract_receipt(
             extracted_data, asset_accounts, source_account
         )
 
-        duplicates = check_duplicate_transactions(
+        duplicates = await asyncio.to_thread(check_duplicate_transactions,
             extracted_data.get("date", ""),
             extracted_data.get("amount", 0.0),
             extracted_data.get("store_name", ""),
@@ -525,6 +587,7 @@ async def create_transaction(
     submission_id: str = Form(""),
     split_payload: str = Form(""),
 ):
+    batch_id = safe_batch_id(batch_id)
     try:
         def resolve_attachment(index: int) -> tuple[bytes | None, str]:
             if not attach_receipt:
@@ -823,7 +886,7 @@ async def create_transaction(
                 "upload.html",
                 {
                     "request": request,
-                    "asset_accounts": get_firefly_asset_accounts(),
+                    "asset_accounts": await asyncio.to_thread(get_firefly_asset_accounts),
                     "success_message": f"All {created_count} transactions created successfully!",
                 },
             )
@@ -845,13 +908,13 @@ async def create_transaction(
                     with open(next_json_path, "r", encoding="utf-8") as f_in:
                         next_extracted_data = json.load(f_in)
 
-                    asset_accounts = get_firefly_asset_accounts() or [source_account]
+                    asset_accounts = await asyncio.to_thread(get_firefly_asset_accounts) or [source_account]
                     next_extracted_data = enrich_extracted_data_accounts(
                         next_extracted_data,
                         asset_accounts,
                         next_extracted_data.get("source_account") or source_account,
                     )
-                    duplicates = check_duplicate_transactions(
+                    duplicates = await asyncio.to_thread(check_duplicate_transactions,
                         next_extracted_data.get("date", ""),
                         next_extracted_data.get("amount", 0.0),
                         next_extracted_data.get("store_name", ""),
@@ -924,12 +987,12 @@ async def create_transaction(
                         system_prompt=batch_prompt,
                         use_ocr=batch_ocr,
                     )
-                    asset_accounts = get_firefly_asset_accounts() or [source_account]
+                    asset_accounts = await asyncio.to_thread(get_firefly_asset_accounts) or [source_account]
                     next_extracted_data = enrich_extracted_data_accounts(
                         next_extracted_data, asset_accounts, source_account
                     )
 
-                    duplicates = check_duplicate_transactions(
+                    duplicates = await asyncio.to_thread(check_duplicate_transactions,
                         next_extracted_data.get("date", ""),
                         next_extracted_data.get("amount", 0.0),
                         next_extracted_data.get("store_name", ""),
@@ -984,7 +1047,7 @@ async def create_transaction(
             "upload.html",
             {
                 "request": request,
-                "asset_accounts": get_firefly_asset_accounts(),
+                "asset_accounts": await asyncio.to_thread(get_firefly_asset_accounts),
                 "success_message": success_msg,
             },
         )
@@ -1009,7 +1072,7 @@ async def api_check_duplicate(date: str = "", amount: float = 0.0, store_name: s
     if not date or amount <= 0:
         return {"duplicates": [], "count": 0}
     try:
-        duplicates = check_duplicate_transactions(date, amount, store_name)
+        duplicates = await asyncio.to_thread(check_duplicate_transactions, date, amount, store_name)
         return {"duplicates": duplicates, "count": len(duplicates)}
     except Exception as e:
         print(f"Error in api_check_duplicate: {e}")

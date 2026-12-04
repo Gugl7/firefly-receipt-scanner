@@ -699,8 +699,8 @@ async def extract_receipt_data_from_text(
     """Extract receipt data from text without an image, supporting single or multiple transactions."""
     try:
         print("Processing receipt from text input...")
-        categories = get_firefly_categories()
-        budgets = get_firefly_budgets()
+        categories = await asyncio.to_thread(get_firefly_categories)
+        budgets = await asyncio.to_thread(get_firefly_budgets)
 
         if not categories:
             categories = [
@@ -863,8 +863,8 @@ async def extract_receipt_data(
 
         # Fetch dynamic data from Firefly III
         print("Fetching categories and budgets...")
-        categories = get_firefly_categories()
-        budgets = get_firefly_budgets()
+        categories = await asyncio.to_thread(get_firefly_categories)
+        budgets = await asyncio.to_thread(get_firefly_budgets)
         print(
             f"Found {len(categories) if categories else 0} categories and {len(budgets) if budgets else 0} budgets"
         )
@@ -1112,7 +1112,7 @@ async def create_transaction_from_data(
                     destination_account=dest_friend,
                 )
                 try:
-                    tx_res = create_firefly_transaction(
+                    tx_res = await asyncio.to_thread(create_firefly_transaction,
                         split_receipt,
                         sp_src,
                         tags=["automated", "split-transfer", "owed-to-me"],
@@ -1128,7 +1128,7 @@ async def create_transaction_from_data(
                                         "transaction_journal_id"
                                     ]
                                 )
-                                attach_image_to_transaction(journal_id, image_bytes, filename)
+                                await asyncio.to_thread(attach_image_to_transaction, journal_id, image_bytes, filename)
                             except Exception as e:
                                 print(f"Warning: Failed to attach image to transfer journal: {e}")
                     else:
@@ -1153,7 +1153,7 @@ async def create_transaction_from_data(
                     transaction_type="withdrawal",
                 )
                 try:
-                    tx_res = create_firefly_transaction(
+                    tx_res = await asyncio.to_thread(create_firefly_transaction,
                         split_receipt, split_acc, tags=["automated", "split-payment"]
                     )
                     if tx_res and "data" in tx_res:
@@ -1165,7 +1165,7 @@ async def create_transaction_from_data(
                                         "transaction_journal_id"
                                     ]
                                 )
-                                attach_image_to_transaction(journal_id, image_bytes, filename)
+                                await asyncio.to_thread(attach_image_to_transaction, journal_id, image_bytes, filename)
                             except Exception as e:
                                 print(f"Warning: Failed to attach image to split journal: {e}")
                     else:
@@ -1190,14 +1190,14 @@ async def create_transaction_from_data(
         try:
             # Create a transaction based on the receipt data
             if tx_type != "withdrawal" or dest_account:
-                transaction_result = create_firefly_transaction(
+                transaction_result = await asyncio.to_thread(create_firefly_transaction,
                     receipt,
                     source_account,
                     transaction_type=tx_type,
                     destination_account=dest_account,
                 )
             else:
-                transaction_result = create_firefly_transaction(receipt, source_account)
+                transaction_result = await asyncio.to_thread(create_firefly_transaction, receipt, source_account)
 
             if transaction_result:
                 print("Transaction created successfully:")
@@ -1221,7 +1221,7 @@ async def create_transaction_from_data(
                                 "transactions"
                             ][0]["transaction_journal_id"]
                         )
-                        attach_image_to_transaction(
+                        await asyncio.to_thread(attach_image_to_transaction,
                             journal_id, image_bytes, filename
                         )
                         print("Receipt image attached to transaction")
@@ -1245,7 +1245,7 @@ async def create_transaction_from_data(
 
             # Check if transaction was actually created despite error (e.g. timeout)
             try:
-                possible_dups = check_duplicate_transactions(
+                possible_dups = await asyncio.to_thread(check_duplicate_transactions,
                     receipt.date, receipt.amount, receipt.store_name, tolerance_days=0
                 )
                 exact_matches = [
@@ -1285,7 +1285,7 @@ async def refine_csv_transactions_with_llm(
 
     clean_sp = system_prompt.strip()
     if categories is None:
-        categories = get_firefly_categories() or [
+        categories = await asyncio.to_thread(get_firefly_categories) or [
             "Groceries",
             "Dining",
             "Shopping",
@@ -1294,7 +1294,7 @@ async def refine_csv_transactions_with_llm(
             "Other",
         ]
     if budgets is None:
-        budgets = get_firefly_budgets() or ["Monthly", "Weekly", "Other"]
+        budgets = await asyncio.to_thread(get_firefly_budgets) or ["Monthly", "Weekly", "Other"]
 
     print(
         f"Refining {len(transactions)} CSV transaction(s) using LLM with system prompt: '{clean_sp[:80]}...'"
