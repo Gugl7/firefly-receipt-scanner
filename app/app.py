@@ -1,3 +1,4 @@
+import logging
 import asyncio
 import base64
 import json
@@ -46,6 +47,12 @@ from .receipt_processing import (
     extract_receipt_data_from_text,
     refine_csv_transactions_with_llm,
 )
+
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+logger = logging.getLogger(__name__)
 
 # In-memory submission cache to prevent double-click / rapid re-submit duplicates
 _recent_submissions: dict[str, tuple[float, str]] = {}
@@ -122,12 +129,12 @@ def test_firefly_connection():
     try:
         categories = get_firefly_categories()
         if categories is None:
-            print("Error: Could not connect to Firefly III. Categories returned None.")
+            logger.warning("Error: Could not connect to Firefly III. Categories returned None.")
             return False
-        print("Successfully connected to Firefly III")
+        logger.info("Successfully connected to Firefly III")
         return True
     except Exception as e:
-        print(f"Error connecting to Firefly III: {str(e)}")
+        logger.warning(f"Error connecting to Firefly III: {str(e)}")
         return False
 
 
@@ -138,7 +145,7 @@ app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="*")
 
 # Test Firefly III connection before proceeding
 if not test_firefly_connection():
-    print("Failed to establish connection to Firefly III. Exiting...")
+    logger.warning("Failed to establish connection to Firefly III. Exiting...")
     sys.exit(1)
 
 # Add trusted host middleware to handle forwarded headers
@@ -181,7 +188,7 @@ async def root(request: Request, cancel_batch: str | None = None):
     if cancel_batch:
         batch_dir = os.path.join(tempfile.gettempdir(), "receipt_scanner", cancel_batch)
         shutil.rmtree(batch_dir, ignore_errors=True)
-        print(f"Batch {cancel_batch} cancelled and cleaned up.")
+        logger.info(f"Batch {cancel_batch} cancelled and cleaned up.")
 
     # Fetch asset accounts from Firefly III
     asset_accounts = await asyncio.to_thread(get_firefly_asset_accounts)
@@ -189,7 +196,7 @@ async def root(request: Request, cancel_batch: str | None = None):
     # If no accounts were fetched, use a default
     if not asset_accounts:
         asset_accounts = ["Cash wallet"]
-        print("Using default asset account due to Firefly III connection issues")
+        logger.warning("Using default asset account due to Firefly III connection issues")
 
     settings = get_settings()
     return templates.TemplateResponse(
@@ -240,7 +247,7 @@ async def extract_receipt(
         cleaned_text = receipt_text.strip() if receipt_text else ""
         if cleaned_text:
             text_prompt = (text_system_prompt or system_prompt or "").strip()
-            print("Processing receipt from text input...")
+            logger.info("Processing receipt from text input...")
             extracted_txs = await extract_receipt_data_from_text(
                 cleaned_text, system_prompt=text_prompt
             )
@@ -258,7 +265,7 @@ async def extract_receipt(
 
             # If multiple transactions were extracted, launch a batch session
             if len(extracted_txs) > 1:
-                print(
+                logger.info(
                     f"Multi-transaction text input: extracted {len(extracted_txs)} transactions."
                 )
                 batch_id = str(uuid.uuid4())
@@ -343,7 +350,7 @@ async def extract_receipt(
                     break
 
         if csv_upload:
-            print(f"Processing CSV upload: {csv_upload.filename}...")
+            logger.info(f"Processing CSV upload: {csv_upload.filename}...")
             csv_bytes = await csv_upload.read()
             if not csv_bytes:
                 return templates.TemplateResponse(
@@ -370,7 +377,7 @@ async def extract_receipt(
 
             # If deterministic parser found 0 transactions and a prompt was provided, try LLM fallback on raw CSV text
             if not parsed_txs and csv_prompt:
-                print("Deterministic CSV parsing found 0 rows. Attempting LLM extraction from CSV text...")
+                logger.info("Deterministic CSV parsing found 0 rows. Attempting LLM extraction from CSV text...")
                 try:
                     from .csv_processor import decode_csv_bytes
                     csv_text = decode_csv_bytes(csv_bytes)
@@ -387,7 +394,7 @@ async def extract_receipt(
                             for tx in extracted_txs
                         ]
                 except Exception as e:
-                    print(f"Warning: Fallback LLM text extraction for CSV failed or timed out: {e}")
+                    logger.warning(f"Warning: Fallback LLM text extraction for CSV failed or timed out: {e}")
 
             # If transactions were found and a custom prompt was provided, refine them using fast parallel LLM
             if parsed_txs and csv_prompt:
@@ -403,7 +410,7 @@ async def extract_receipt(
                         timeout=20.0,
                     )
                 except Exception as e:
-                    print(
+                    logger.warning(
                         f"Warning: CSV LLM refinement failed or timed out ({e}), proceeding with parsed transactions."
                     )
 
@@ -416,7 +423,7 @@ async def extract_receipt(
                     },
                 )
 
-            print(f"Parsed {len(parsed_txs)} transactions from CSV.")
+            logger.info(f"Parsed {len(parsed_txs)} transactions from CSV.")
 
             # Create batch session directory to store parsed transactions
             batch_id = str(uuid.uuid4())
@@ -512,7 +519,7 @@ async def extract_receipt(
             with open(os.path.join(batch_dir, "use_ocr.txt"), "w") as f_ocr:
                 f_ocr.write(str(effective_use_ocr))
 
-        print(
+        logger.info(
             f"Created batch {batch_id} with {valid_count} receipts. Processing receipt 1 of {valid_count}..."
         )
 
@@ -557,6 +564,7 @@ async def extract_receipt(
             },
         )
     except Exception as e:
+        logger.exception("Extraction failed")
         return templates.TemplateResponse(
             "error.html", {"request": request, "error_message": str(e)}
         )
@@ -609,7 +617,7 @@ async def create_transaction(
                             with open(n_path, "r", encoding="utf-8") as f_n:
                                 att_name = f_n.read().strip()
                     except Exception as e:
-                        print(f"Warning: Failed reading original attachment from batch disk: {e}")
+                        logger.warning(f"Warning: Failed reading original attachment from batch disk: {e}")
 
             # 2. Fallback to original_file_base64
             if not att_bytes and original_file_base64:
@@ -617,7 +625,7 @@ async def create_transaction(
                     att_bytes = base64.b64decode(original_file_base64)
                     att_name = original_filename or None
                 except Exception as e:
-                    print(f"Warning: Failed decoding original_file_base64: {e}")
+                    logger.warning(f"Warning: Failed decoding original_file_base64: {e}")
 
             # 3. Final fallback to image_base64 (preview image)
             if not att_bytes and image_base64:
@@ -625,7 +633,7 @@ async def create_transaction(
                     att_bytes = base64.b64decode(image_base64)
                     att_name = original_filename or "receipt.jpg"
                 except Exception as e:
-                    print(f"Warning: Failed decoding image_base64: {e}")
+                    logger.warning(f"Warning: Failed decoding image_base64: {e}")
 
             final_name = build_attachment_filename(
                 store_name=store_name,
@@ -637,7 +645,7 @@ async def create_transaction(
 
         # 1. Process current receipt (create transaction or skip)
         if action == "create" and submission_id and is_duplicate_submission(submission_id):
-            print(
+            logger.info(
                 f"Duplicate submission detected for ID {submission_id}. Skipping duplicate creation."
             )
         elif action == "create":
@@ -671,7 +679,7 @@ async def create_transaction(
                                         "card_last_four": sp.get("card_last_four", ""),
                                     })
                 except Exception as e:
-                    print(f"Warning: Failed to parse split_payload: {e}")
+                    logger.warning(f"Warning: Failed to parse split_payload: {e}")
 
             if not source_account and parsed_splits:
                 for sp in parsed_splits:
@@ -764,7 +772,7 @@ async def create_transaction(
                                         "card_last_four": sp.get("card_last_four", ""),
                                     })
                 except Exception as e:
-                    print(f"Warning: Failed to parse split_payload: {e}")
+                    logger.warning(f"Warning: Failed to parse split_payload: {e}")
 
             if not source_account and parsed_splits:
                 for sp in parsed_splits:
@@ -835,7 +843,7 @@ async def create_transaction(
                             with open(json_p, "r", encoding="utf-8") as f_j:
                                 item_data = json.load(f_j)
                         except Exception as e:
-                            print(f"Error reading JSON for item {rem_idx + 1}: {e}")
+                            logger.warning(f"Error reading JSON for item {rem_idx + 1}: {e}")
                     elif os.path.exists(dat_p):
                         try:
                             with open(dat_p, "rb") as f_d:
@@ -859,7 +867,7 @@ async def create_transaction(
                                 use_ocr=batch_ocr,
                             )
                         except Exception as e:
-                            print(f"Error extracting data for item {rem_idx + 1}: {e}")
+                            logger.warning(f"Error extracting data for item {rem_idx + 1}: {e}")
 
                     if item_data:
                         try:
@@ -878,7 +886,7 @@ async def create_transaction(
                             )
                             created_count += 1
                         except Exception as e:
-                            print(f"Error creating transaction for item {rem_idx + 1}: {e}")
+                            logger.warning(f"Error creating transaction for item {rem_idx + 1}: {e}")
 
                 shutil.rmtree(batch_dir, ignore_errors=True)
 
@@ -891,7 +899,7 @@ async def create_transaction(
                 },
             )
         else:
-            print(f"Skipped receipt {current_index + 1} of {batch_total}")
+            logger.info(f"Skipped receipt {current_index + 1} of {batch_total}")
 
         # 2. Check if there are more receipts in the batch
         next_index = current_index + 1
@@ -901,7 +909,7 @@ async def create_transaction(
             next_file_path = os.path.join(batch_dir, f"{next_index}.dat")
 
             if os.path.exists(next_json_path):
-                print(
+                logger.info(
                     f"Processing next batch item {next_index + 1} of {batch_total} from JSON..."
                 )
                 try:
@@ -936,7 +944,7 @@ async def create_transaction(
                         },
                     )
                 except Exception as e:
-                    print(f"Error loading JSON data for item {next_index + 1}: {e}")
+                    logger.warning(f"Error loading JSON data for item {next_index + 1}: {e}")
                     return templates.TemplateResponse(
                         "error.html",
                         {
@@ -950,7 +958,7 @@ async def create_transaction(
                         },
                     )
             elif os.path.exists(next_file_path):
-                print(
+                logger.info(
                     f"Processing next batch receipt {next_index + 1} of {batch_total}..."
                 )
                 try:
@@ -1015,7 +1023,7 @@ async def create_transaction(
                         },
                     )
                 except Exception as e:
-                    print(
+                    logger.warning(
                         f"Error extracting data for receipt {next_index + 1}: {e}"
                     )
                     return templates.TemplateResponse(
@@ -1052,6 +1060,7 @@ async def create_transaction(
             },
         )
     except Exception as e:
+        logger.exception("Creating transaction failed")
         return templates.TemplateResponse(
             "error.html",
             {
@@ -1075,6 +1084,6 @@ async def api_check_duplicate(date: str = "", amount: float = 0.0, store_name: s
         duplicates = await asyncio.to_thread(check_duplicate_transactions, date, amount, store_name)
         return {"duplicates": duplicates, "count": len(duplicates)}
     except Exception as e:
-        print(f"Error in api_check_duplicate: {e}")
+        logger.warning(f"Error in api_check_duplicate: {e}")
         return {"duplicates": [], "count": 0}
 

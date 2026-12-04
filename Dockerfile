@@ -22,5 +22,9 @@ USER appuser
 # Expose the port the app runs on
 EXPOSE 8000
 
+# /static/ stays reachable when APP_PASSWORD is set
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD ["/app/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/static/manifest.json', timeout=4)"]
+
 # Run from the prebuilt venv; no dependency sync at container start
 CMD ["/app/.venv/bin/uvicorn", "app.app:app", "--host", "0.0.0.0", "--port", "8000"]
