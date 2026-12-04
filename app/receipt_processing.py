@@ -1,3 +1,4 @@
+import logging
 import asyncio
 import base64
 import json
@@ -30,6 +31,9 @@ from .models import (
     validate_model_json,
     validate_model_obj,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 @lru_cache
@@ -136,7 +140,7 @@ def parse_csv_refine_json(content: str) -> CsvRefineResponse:
                     ]
                     return CsvRefineResponse(updates=items)
     except Exception as e:
-        print(f"Warning: Failed to parse CSV refine JSON directly: {e}")
+        logger.warning(f"Warning: Failed to parse CSV refine JSON directly: {e}")
     try:
         return validate_model_json(CsvRefineResponse, json_str)
     except Exception:
@@ -221,7 +225,7 @@ def normalize_date(date_str: str) -> str:
             return datetime.strptime(date_str, fmt).strftime("%Y-%m-%d")
         except ValueError:
             continue
-    print(f"Invalid date format: {date_str}. Using current date instead.")
+    logger.warning(f"Invalid date format: {date_str}. Using current date instead.")
     return datetime.now().strftime("%Y-%m-%d")
 
 
@@ -240,7 +244,7 @@ def _parse_router_response(response: httpx.Response) -> str:
         "text/event-stream" in response.headers.get("content-type", "")
         or raw_text.startswith("data:")
     ):
-        print("9router returned a streaming (SSE) response, assembling chunks...")
+        logger.info("9router returned a streaming (SSE) response, assembling chunks...")
         collected = []
         for line in raw_text.splitlines():
             line = line.strip()
@@ -336,7 +340,7 @@ async def _extract_with_router(
         if ("11434" in url or "ollama" in url.lower())
         else "LLM endpoint"
     )
-    print(
+    logger.info(
         f"Sending request to {endpoint_label} at {url} (model: {settings.effective_router_model}, timeout: {timeout_secs:.0f}s)..."
     )
     async with httpx.AsyncClient(timeout=timeout_secs) as client:
@@ -357,7 +361,7 @@ async def _extract_with_router(
                     should_retry_no_fmt = True
 
             if should_retry_no_fmt:
-                print(
+                logger.info(
                     "response_format not supported or produced empty output, retrying without it..."
                 )
                 payload.pop("response_format", None)
@@ -367,7 +371,7 @@ async def _extract_with_router(
                     content = _parse_router_response(response)
                 except httpx.HTTPStatusError as retry_err:
                     err_text = retry_err.response.text
-                    print(
+                    logger.warning(
                         f"{endpoint_label} HTTP error on retry: {retry_err.response.status_code} {err_text}"
                     )
                     raise RuntimeError(
@@ -375,7 +379,7 @@ async def _extract_with_router(
                     ) from retry_err
             elif isinstance(e, httpx.HTTPStatusError):
                 err_text = e.response.text
-                print(f"{endpoint_label} HTTP error: {e.response.status_code} {err_text}")
+                logger.warning(f"{endpoint_label} HTTP error: {e.response.status_code} {err_text}")
                 raise RuntimeError(
                     f"{endpoint_label} HTTP {e.response.status_code}: {err_text or e.response.reason_phrase}"
                 ) from e
@@ -387,7 +391,7 @@ async def _extract_with_router(
                 "If your model is running on CPU or loading into memory, you can increase LLM_TIMEOUT in your .env (e.g. LLM_TIMEOUT=600)."
             ) from e
 
-    print(f"Received response from {endpoint_label}")
+    logger.info(f"Received response from {endpoint_label}")
     if response_model == MultiReceiptModel:
         return parse_multi_receipt_json(content)
     if response_model == CsvRefineResponse:
@@ -566,7 +570,7 @@ async def _run_llm_extraction(
             raise ValueError(
                 "GOOGLE_AI_API_KEY is not set. Please set GOOGLE_AI_API_KEY in your .env or configure OLLAMA_BASE_URL / ROUTER_BASE_URL."
             )
-        print("Sending request to Gemini for analysis...")
+        logger.info("Sending request to Gemini for analysis...")
         client = get_gemini_client()
         contents = [prompt]
         if image is None and image_base64 is not None:
@@ -620,11 +624,11 @@ async def _run_llm_extraction(
                     if attempt >= 1 and current_model_idx + 1 < len(models_to_try):
                         current_model_idx += 1
                         next_model = models_to_try[current_model_idx]
-                        print(
+                        logger.info(
                             f"Gemini API high demand on '{target_model}'. Failing over to '{next_model}' in {sleep_time:.2f}s (Attempt {attempt + 1}/{max_attempts})..."
                         )
                     else:
-                        print(
+                        logger.warning(
                             f"Gemini API temporary error ({e}). Retrying '{target_model}' in {sleep_time:.2f}s (Attempt {attempt + 1}/{max_attempts})..."
                         )
                     await asyncio.sleep(sleep_time)
@@ -632,7 +636,7 @@ async def _run_llm_extraction(
                 else:
                     raise e
 
-        print("Received response from Gemini")
+        logger.info("Received response from Gemini")
         parsed = gemini_response.parsed
         if parsed is None and hasattr(gemini_response, "text") and gemini_response.text:
             if response_model == MultiReceiptModel:
@@ -653,13 +657,13 @@ async def _run_llm_extraction(
             return await _try_router()
         except Exception as router_err:
             if fallback_enabled and settings.google_ai_api_key:
-                print(
+                logger.warning(
                     f"Warning: Local Ollama / LLM endpoint failed ({router_err}). Automatically falling back to Google Gemini ({settings.gemini_model})..."
                 )
                 try:
                     return await _try_gemini()
                 except Exception as gemini_err:
-                    print(f"Fallback to Gemini also failed: {gemini_err}")
+                    logger.warning(f"Fallback to Gemini also failed: {gemini_err}")
                     raise router_err from gemini_err
             raise router_err
 
@@ -667,17 +671,16 @@ async def _run_llm_extraction(
     try:
         return await _try_gemini()
     except Exception as e:
-        print(f"Error during Gemini analysis: {str(e)}")
-        print(f"Error type: {type(e)}")
+        logger.exception(f"Error during Gemini analysis: {str(e)}")
 
         if fallback_enabled and settings.router_base_url:
-            print(
+            logger.warning(
                 f"Warning: Google Gemini extraction failed ({e}). Automatically falling back to local Ollama at {settings.router_base_url} (model: {settings.effective_router_model})..."
             )
             try:
                 return await _try_router()
             except Exception as router_err:
-                print(f"Fallback to local Ollama also failed: {router_err}")
+                logger.warning(f"Fallback to local Ollama also failed: {router_err}")
 
         if "timeout" in str(e).lower():
             raise TimeoutError(
@@ -698,9 +701,9 @@ async def extract_receipt_data_from_text(
 ) -> list[dict]:
     """Extract receipt data from text without an image, supporting single or multiple transactions."""
     try:
-        print("Processing receipt from text input...")
-        categories = get_firefly_categories()
-        budgets = get_firefly_budgets()
+        logger.info("Processing receipt from text input...")
+        categories = await asyncio.to_thread(get_firefly_categories)
+        budgets = await asyncio.to_thread(get_firefly_budgets)
 
         if not categories:
             categories = [
@@ -711,11 +714,11 @@ async def extract_receipt_data_from_text(
                 "Entertainment",
                 "Other",
             ]
-            print("Using default categories due to Firefly III connection issues")
+            logger.warning("Using default categories due to Firefly III connection issues")
 
         if not budgets:
             budgets = ["Monthly", "Weekly", "Other"]
-            print("Using default budgets due to Firefly III connection issues")
+            logger.warning("Using default budgets due to Firefly III connection issues")
 
         prompt = build_extraction_prompt(
             categories, budgets, receipt_text=receipt_text, system_prompt=system_prompt
@@ -816,10 +819,10 @@ async def extract_receipt_data_from_text(
                 "destination_account": (getattr(receipt, "destination_account", "") or "").strip(),
             })
 
-        print(f"Extracted {len(extracted_list)} transaction(s) from text.")
+        logger.info(f"Extracted {len(extracted_list)} transaction(s) from text.")
         return extracted_list
     except Exception as e:
-        print(f"Unexpected error in extract_receipt_data_from_text: {str(e)}")
+        logger.exception(f"Unexpected error in extract_receipt_data_from_text: {str(e)}")
         raise
 
 
@@ -835,7 +838,7 @@ async def extract_receipt_data(
         fname = filename or (
             file.filename if isinstance(file, UploadFile) else "receipt.jpg"
         )
-        print(f"Processing receipt file: {fname}")
+        logger.info(f"Processing receipt file: {fname}")
 
         # Get raw bytes of the original uploaded file
         if isinstance(file, bytes):
@@ -859,13 +862,13 @@ async def extract_receipt_data(
             raw_bytes, max_size=(1280, 1600), filename=fname
         )
         image_base64 = base64.b64encode(image_bytes).decode("utf-8")
-        print("File processed and preview generated")
+        logger.info("File processed and preview generated")
 
         # Fetch dynamic data from Firefly III
-        print("Fetching categories and budgets...")
-        categories = get_firefly_categories()
-        budgets = get_firefly_budgets()
-        print(
+        logger.info("Fetching categories and budgets...")
+        categories = await asyncio.to_thread(get_firefly_categories)
+        budgets = await asyncio.to_thread(get_firefly_budgets)
+        logger.info(
             f"Found {len(categories) if categories else 0} categories and {len(budgets) if budgets else 0} budgets"
         )
 
@@ -879,11 +882,11 @@ async def extract_receipt_data(
                 "Entertainment",
                 "Other",
             ]
-            print("Using default categories due to Firefly III connection issues")
+            logger.warning("Using default categories due to Firefly III connection issues")
 
         if not budgets:
             budgets = ["Monthly", "Weekly", "Other"]
-            print("Using default budgets due to Firefly III connection issues")
+            logger.warning("Using default budgets due to Firefly III connection issues")
 
         # Check if local OCR is enabled
         settings = get_settings()
@@ -893,7 +896,7 @@ async def extract_receipt_data(
         ocr_text = None
         if effective_use_ocr:
             lang = getattr(settings, "ocr_language", "eng+deu")
-            print(f"Local OCR enabled. Extracting text locally (lang: {lang})...")
+            logger.info(f"Local OCR enabled. Extracting text locally (lang: {lang})...")
             try:
                 ocr_text = run_local_ocr(
                     image,
@@ -902,20 +905,20 @@ async def extract_receipt_data(
                     language=lang,
                 )
                 if ocr_text and len(ocr_text.strip()) >= 15:
-                    print(
+                    logger.info(
                         f"Local OCR successfully extracted {len(ocr_text.strip())} characters."
                     )
                 else:
-                    print(
+                    logger.info(
                         "Local OCR returned empty or insufficient text. Falling back to vision extraction."
                     )
                     ocr_text = None
             except Exception as e:
-                print(f"Warning: Local OCR failed ({e}). Falling back to vision extraction.")
+                logger.warning(f"Warning: Local OCR failed ({e}). Falling back to vision extraction.")
                 ocr_text = None
 
         if ocr_text:
-            print("Sending OCR text to LLM (no image payload)...")
+            logger.info("Sending OCR text to LLM (no image payload)...")
             prompt = build_extraction_prompt(
                 categories, budgets, receipt_text=ocr_text, system_prompt=system_prompt
             )
@@ -1020,11 +1023,10 @@ async def extract_receipt_data(
             "transaction_type": (getattr(receipt, "transaction_type", "withdrawal") or "withdrawal").strip().lower(),
             "destination_account": (getattr(receipt, "destination_account", "") or "").strip(),
         }
-        print("Successfully extracted all data")
+        logger.info("Successfully extracted all data")
         return extracted_data
     except Exception as e:
-        print(f"Unexpected error in extract_receipt_data: {str(e)}")
-        print(f"Error type: {type(e)}")
+        logger.exception(f"Unexpected error in extract_receipt_data: {str(e)}")
         raise
 
 
@@ -1064,7 +1066,7 @@ async def create_transaction_from_data(
     # Check if this is a split payment across multiple accounts / friend transfer
     splits = receipt_data.get("splits")
     if splits and isinstance(splits, list) and len(splits) >= 2:
-        print(f"Creating split transactions for {len(splits)} splits...")
+        logger.info(f"Creating split transactions for {len(splits)} splits...")
         created_summaries = []
         errors = []
 
@@ -1112,7 +1114,7 @@ async def create_transaction_from_data(
                     destination_account=dest_friend,
                 )
                 try:
-                    tx_res = create_firefly_transaction(
+                    tx_res = await asyncio.to_thread(create_firefly_transaction,
                         split_receipt,
                         sp_src,
                         tags=["automated", "split-transfer", "owed-to-me"],
@@ -1128,9 +1130,9 @@ async def create_transaction_from_data(
                                         "transaction_journal_id"
                                     ]
                                 )
-                                attach_image_to_transaction(journal_id, image_bytes, filename)
+                                await asyncio.to_thread(attach_image_to_transaction, journal_id, image_bytes, filename)
                             except Exception as e:
-                                print(f"Warning: Failed to attach image to transfer journal: {e}")
+                                logger.warning(f"Warning: Failed to attach image to transfer journal: {e}")
                     else:
                         errors.append(f"Failed to create transfer for {dest_friend}")
                 except Exception as e:
@@ -1153,7 +1155,7 @@ async def create_transaction_from_data(
                     transaction_type="withdrawal",
                 )
                 try:
-                    tx_res = create_firefly_transaction(
+                    tx_res = await asyncio.to_thread(create_firefly_transaction,
                         split_receipt, split_acc, tags=["automated", "split-payment"]
                     )
                     if tx_res and "data" in tx_res:
@@ -1165,9 +1167,9 @@ async def create_transaction_from_data(
                                         "transaction_journal_id"
                                     ]
                                 )
-                                attach_image_to_transaction(journal_id, image_bytes, filename)
+                                await asyncio.to_thread(attach_image_to_transaction, journal_id, image_bytes, filename)
                             except Exception as e:
-                                print(f"Warning: Failed to attach image to split journal: {e}")
+                                logger.warning(f"Warning: Failed to attach image to split journal: {e}")
                     else:
                         errors.append(f"Failed to create split for {split_acc}")
                 except Exception as e:
@@ -1190,28 +1192,28 @@ async def create_transaction_from_data(
         try:
             # Create a transaction based on the receipt data
             if tx_type != "withdrawal" or dest_account:
-                transaction_result = create_firefly_transaction(
+                transaction_result = await asyncio.to_thread(create_firefly_transaction,
                     receipt,
                     source_account,
                     transaction_type=tx_type,
                     destination_account=dest_account,
                 )
             else:
-                transaction_result = create_firefly_transaction(receipt, source_account)
+                transaction_result = await asyncio.to_thread(create_firefly_transaction, receipt, source_account)
 
             if transaction_result:
-                print("Transaction created successfully:")
-                print(f"- Type: {tx_type}")
-                print(f"- Date: {receipt.date}")
-                print(f"- Amount: {receipt.amount}")
+                logger.info("Transaction created successfully:")
+                logger.info(f"- Type: {tx_type}")
+                logger.info(f"- Date: {receipt.date}")
+                logger.info(f"- Amount: {receipt.amount}")
                 if tx_type == "transfer":
-                    print(f"- From: {source_account} -> To: {dest_account or receipt.store_name}")
+                    logger.info(f"- From: {source_account} -> To: {dest_account or receipt.store_name}")
                 else:
-                    print(f"- Store: {receipt.store_name}")
-                    print(f"- Source Account: {source_account}")
-                print(f"- Category: {receipt.category}")
-                print(f"- Budget: {receipt.budget}")
-                print(f"- Transaction ID: {transaction_result['data']['id']}")
+                    logger.info(f"- Store: {receipt.store_name}")
+                    logger.info(f"- Source Account: {source_account}")
+                logger.info(f"- Category: {receipt.category}")
+                logger.info(f"- Budget: {receipt.budget}")
+                logger.info(f"- Transaction ID: {transaction_result['data']['id']}")
 
                 # Attach image if provided
                 if image_bytes:
@@ -1221,12 +1223,12 @@ async def create_transaction_from_data(
                                 "transactions"
                             ][0]["transaction_journal_id"]
                         )
-                        attach_image_to_transaction(
+                        await asyncio.to_thread(attach_image_to_transaction,
                             journal_id, image_bytes, filename
                         )
-                        print("Receipt image attached to transaction")
+                        logger.info("Receipt image attached to transaction")
                     except Exception as e:
-                        print(
+                        logger.warning(
                             f"Warning: Failed to attach receipt image: {e}"
                         )
 
@@ -1235,17 +1237,17 @@ async def create_transaction_from_data(
                 last_error = (
                     "Failed to create transaction. No response from Firefly III."
                 )
-                print(last_error)
+                logger.warning(last_error)
 
         except Exception as e:
             last_error = str(e)
-            print(
+            logger.warning(
                 f"Error creating transaction (attempt {attempt + 1}/{max_retries}): {e}"
             )
 
             # Check if transaction was actually created despite error (e.g. timeout)
             try:
-                possible_dups = check_duplicate_transactions(
+                possible_dups = await asyncio.to_thread(check_duplicate_transactions,
                     receipt.date, receipt.amount, receipt.store_name, tolerance_days=0
                 )
                 exact_matches = [
@@ -1253,22 +1255,22 @@ async def create_transaction_from_data(
                 ]
                 if exact_matches:
                     dup_id = exact_matches[0]["id"]
-                    print(
+                    logger.info(
                         f"Transaction was already created in Firefly III (detected ID {dup_id})"
                     )
                     return f"Transaction created successfully with ID: {dup_id}"
             except Exception as dup_err:
-                print(f"Warning: Duplicate check during retry failed: {dup_err}")
+                logger.warning(f"Warning: Duplicate check during retry failed: {dup_err}")
 
             # If this is not the last attempt, wait and retry
             if attempt < max_retries - 1:
                 wait_time = retry_delay * (2**attempt)  # Exponential backoff
-                print(f"Retrying in {wait_time} seconds...")
+                logger.info(f"Retrying in {wait_time} seconds...")
                 time.sleep(wait_time)
 
     # If we've exhausted all retries, return an error message
     error_msg = f"Failed to create transaction after {max_retries} attempts. Last error: {last_error}"
-    print(error_msg)
+    logger.warning(error_msg)
     return error_msg
 
 
@@ -1285,7 +1287,7 @@ async def refine_csv_transactions_with_llm(
 
     clean_sp = system_prompt.strip()
     if categories is None:
-        categories = get_firefly_categories() or [
+        categories = await asyncio.to_thread(get_firefly_categories) or [
             "Groceries",
             "Dining",
             "Shopping",
@@ -1294,9 +1296,9 @@ async def refine_csv_transactions_with_llm(
             "Other",
         ]
     if budgets is None:
-        budgets = get_firefly_budgets() or ["Monthly", "Weekly", "Other"]
+        budgets = await asyncio.to_thread(get_firefly_budgets) or ["Monthly", "Weekly", "Other"]
 
-    print(
+    logger.info(
         f"Refining {len(transactions)} CSV transaction(s) using LLM with system prompt: '{clean_sp[:80]}...'"
     )
 
@@ -1437,7 +1439,7 @@ async def refine_csv_transactions_with_llm(
             return refined_chunk
 
         except Exception as e:
-            print(
+            logger.warning(
                 f"Warning: LLM refinement of CSV chunk (offset {offset}) failed or timed out ({e}), using deterministic items."
             )
             return chunk

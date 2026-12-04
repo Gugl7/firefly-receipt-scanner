@@ -84,7 +84,7 @@ https://github.com/user-attachments/assets/ec41d8dc-71e9-4aa4-b65c-869c3dd54845
 ## Deployment
 ### Security and Deployment Considerations
 
-This application does not include built-in authentication. It is recommended to deploy it within your local network, ideally alongside your Firefly III instance. To securely access the application remotely, consider using a VPN to connect to your local network.
+Set `APP_PASSWORD` to require HTTP Basic auth (any username) for the web UI; it is disabled by default. Uploads are limited to images, PDFs and CSVs of at most `MAX_UPLOAD_MB` (default 20) per file. It is still recommended to deploy it within your local network, ideally alongside your Firefly III instance, and to use a VPN for remote access. Basic auth sends the password with every request, so only use it over HTTPS.
 
 ### Using Docker Compose (Recommended)
 

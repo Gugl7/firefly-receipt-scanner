@@ -81,12 +81,20 @@ def test_create_firefly_transaction_budget_handling():
         budget="Weekly Groceries",
     )
     with patch("app.firefly.get_settings", return_value=mock_settings), patch(
-        "app.firefly.requests.post", return_value=mock_resp
-    ) as mock_post:
+        "app.firefly.get_firefly_budgets", return_value=["Weekly Groceries"]
+    ), patch("app.firefly.requests.post", return_value=mock_resp) as mock_post:
         create_firefly_transaction(r_budget, "Checking")
         _, kwargs = mock_post.call_args
         payload = kwargs["json"]
         assert payload["transactions"][0]["budget_name"] == "Weekly Groceries"
+
+    # Case A2: budget that does not exist in Firefly is dropped (Firefly would reject it)
+    with patch("app.firefly.get_settings", return_value=mock_settings), patch(
+        "app.firefly.get_firefly_budgets", return_value=[]
+    ), patch("app.firefly.requests.post", return_value=mock_resp) as mock_post:
+        create_firefly_transaction(r_budget, "Checking")
+        _, kwargs = mock_post.call_args
+        assert kwargs["json"]["transactions"][0]["budget_name"] is None
 
     # Case B: Receipt with budget=None
     r_none = ReceiptModel(

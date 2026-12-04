@@ -1,9 +1,13 @@
+import logging
 import json
 import os
 import re
 from typing import Any
 
 from .config import get_settings
+
+
+logger = logging.getLogger(__name__)
 
 
 def clean_card_digits(val: Any) -> str | None:
@@ -72,7 +76,7 @@ def parse_account_card_mappings(raw: str | dict | None) -> dict[str, str]:
             if isinstance(data, dict):
                 return _normalize_mapping_dict(data)
         except Exception as e:
-            print(f"Warning: Failed to parse ACCOUNT_CARD_MAPPINGS as JSON: {e}")
+            logger.warning(f"Warning: Failed to parse ACCOUNT_CARD_MAPPINGS as JSON: {e}")
 
     # 2. Parse delimited key:value or key=value pairs
     result = {}
@@ -120,7 +124,7 @@ def load_account_mappings() -> dict[str, str]:
                         )
                 break
             except Exception as e:
-                print(f"Warning: Failed to load mappings from {file_path}: {e}")
+                logger.warning(f"Warning: Failed to load mappings from {file_path}: {e}")
 
     # Load from Settings / environment variable
     settings = get_settings()
