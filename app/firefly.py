@@ -346,7 +346,12 @@ def create_firefly_transaction(
     if raw_budget:
         clean_b = str(raw_budget).strip()
         if clean_b and clean_b.lower() not in ("none", "null", ""):
-            budget_name = clean_b
+            # Firefly rejects unknown budget names (unlike categories, which it creates),
+            # so only send a budget that exists, using its canonical name.
+            existing = {b.lower(): b for b in (get_firefly_budgets() or [])}
+            budget_name = existing.get(clean_b.lower())
+            if budget_name is None:
+                logger.warning(f"Budget '{clean_b}' does not exist in Firefly III; creating transaction without budget")
 
     raw_cat = getattr(receipt, "category", None)
     category_name = None
