@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.12-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -6,13 +6,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Install Python dependencies and headless Chromium with required system libraries/fonts
-COPY requirements.txt /app/requirements.txt
+# Install core runtime deps (libatomic1 is required by Playwright's bundled Node binary on slim images)
 RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        libatomic1 \
         fonts-liberation \
         fonts-dejavu-core \
-    && pip install --no-cache-dir -r /app/requirements.txt \
-    && playwright install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir -r /app/requirements.txt \
+    && python -m playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/*
 
 COPY lidl_pdf_poller.py entrypoint.sh /app/
