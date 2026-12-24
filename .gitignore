@@ -183,3 +183,8 @@ cython_debug/
 
 # PyPI configuration file
 .pypirc
+
+# Lidl poller runtime data & staged receipts
+lidl-poller/data/
+lidl-poller/queue/
+lidl-poller/.env

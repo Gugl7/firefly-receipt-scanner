@@ -6,4 +6,18 @@ services:
     env_file:
       - .env
     restart: unless-stopped
-    
+
+  lidl-poller:
+    build:
+      context: ./lidl-poller
+      dockerfile: Dockerfile
+    env_file:
+      - path: ./lidl-poller/.env
+        required: false
+    environment:
+      - QUEUE_DB=/data/db/lidl_queue.sqlite3
+      - QUEUE_DIR=/data/queue
+    volumes:
+      - ./lidl-poller/data:/data/db
+      - ./lidl-poller/queue:/data/queue
+    restart: unless-stopped

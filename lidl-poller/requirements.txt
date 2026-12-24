@@ -1,0 +1,10 @@
+# Headless Chromium PDF/PNG receipt rendering
+# After installing, install the Chromium browser binary with:
+#   playwright install chromium
+playwright>=1.49.0
+
+# Unofficial Lidl Plus API client (supports `lidl-plus auth` for obtaining LIDL_REFRESH_TOKEN)
+lidl-plus>=0.3.5
+
+# Optional .env file loading (lidl_pdf_poller.py also has a built-in fallback loader)
+python-dotenv>=1.0.1
