@@ -16,8 +16,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt \
-    && python -m playwright install --with-deps chromium \
-    && rm -rf /var/lib/apt/lists/*
+    && python -m playwright install --with-deps --only-shell chromium \
+    && rm -rf /var/lib/apt/lists/* /tmp/* /root/.cache
 
 COPY lidl_pdf_poller.py entrypoint.sh /app/
 RUN chmod +x /app/lidl_pdf_poller.py /app/entrypoint.sh \
