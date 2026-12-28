@@ -549,6 +549,10 @@ def _validate_parsed_payload(payload, response_model):
     """Validate a dict or JSON string payload into the requested Pydantic response_model."""
     if isinstance(payload, dict):
         if response_model == MultiReceiptModel:
+            if "transactions" in payload and isinstance(payload["transactions"], list):
+                return validate_model_obj(MultiReceiptModel, payload)
+            if any(k in payload for k in ("amount", "store_name", "description", "date")):
+                return MultiReceiptModel(transactions=[validate_model_obj(ReceiptModel, payload)])
             return validate_model_obj(MultiReceiptModel, payload)
         if response_model == CsvRefineResponse:
             return validate_model_obj(CsvRefineResponse, payload)
@@ -586,16 +590,25 @@ def _parse_agy_cli_output(raw_stdout: str, response_model=ReceiptModel):
 
         # 1. Preferred: structured_output populated by --json-schema
         if envelope.get("structured_output") is not None:
-            return _validate_parsed_payload(envelope["structured_output"], response_model)
+            parsed = _validate_parsed_payload(envelope["structured_output"], response_model)
+        else:
+            parsed = None
+            # 2. Envelope text/response fields
+            for key in ("response", "result", "output", "text", "content", "message"):
+                val = envelope.get(key)
+                if val is not None and (not isinstance(val, str) or val.strip()):
+                    parsed = _validate_parsed_payload(val, response_model)
+                    break
 
-        # 2. Envelope text/response fields
-        for key in ("response", "result", "text", "content"):
-            val = envelope.get(key)
-            if val is not None and (not isinstance(val, str) or val.strip()):
-                return _validate_parsed_payload(val, response_model)
+            # 3. Direct payload (already matches target model)
+            if parsed is None:
+                parsed = _validate_parsed_payload(envelope, response_model)
 
-        # 3. Direct payload (already matches target model)
-        return _validate_parsed_payload(envelope, response_model)
+        if isinstance(parsed, MultiReceiptModel) and not parsed.transactions:
+            print(
+                f"Warning: Antigravity CLI returned 0 transactions. Raw output preview: {raw[:500]}"
+            )
+        return parsed
 
     return _validate_parsed_payload(envelope, response_model)
 
@@ -639,14 +652,11 @@ async def _extract_with_agy(
 
         if image_path:
             cli_prompt = (
-                f"Read the receipt image at {image_path} using read_file, then follow the "
-                "instructions provided on stdin and return ONLY JSON matching the schema."
+                f"First read the receipt image at {image_path} using read_file, then follow "
+                f"these instructions and return ONLY JSON matching the schema:\n\n{prompt}"
             )
         else:
-            cli_prompt = (
-                "Follow the instructions and analyze the receipt/transaction data provided on stdin. "
-                "Return ONLY JSON matching the schema."
-            )
+            cli_prompt = prompt
 
         cmd = [
             resolved_bin,
@@ -676,7 +686,7 @@ async def _extract_with_agy(
 
         proc = await asyncio.create_subprocess_exec(
             *cmd,
-            stdin=asyncio.subprocess.PIPE,
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=tmpdir,
@@ -684,7 +694,7 @@ async def _extract_with_agy(
 
         try:
             stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                proc.communicate(input=prompt.encode("utf-8")),
+                proc.communicate(),
                 timeout=timeout_secs + 10.0 if timeout_secs > 0 else None,
             )
         except asyncio.TimeoutError as e:

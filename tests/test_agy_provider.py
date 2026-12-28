@@ -100,6 +100,25 @@ def test_parse_agy_cli_output() -> None:
     assert len(multi.transactions) == 1
     assert multi.transactions[0].store_name == "Billa"
 
+    # 2b. Single receipt dict when MultiReceiptModel is requested wraps cleanly
+    envelope_single_for_multi = json.dumps(
+        {
+            "status": "SUCCESS",
+            "structured_output": {
+                "date": "2026-12-28",
+                "amount": 20.50,
+                "store_name": "Lidl Österreich",
+                "description": "Groceries",
+                "category": "Groceries",
+                "budget": "Monthly",
+            },
+        }
+    )
+    multi_wrapped = _parse_agy_cli_output(envelope_single_for_multi, MultiReceiptModel)
+    assert len(multi_wrapped.transactions) == 1
+    assert multi_wrapped.transactions[0].store_name == "Lidl Österreich"
+    assert multi_wrapped.transactions[0].amount == 20.50
+
     # 3. CsvRefineResponse
     envelope_csv = json.dumps(
         {
@@ -214,7 +233,8 @@ def test_extract_with_agy_subprocess() -> None:
         assert "--print-timeout" in cmd and cmd[cmd.index("--print-timeout") + 1] == "120s"
         assert "--add-dir" in cmd
         assert captured["img_bytes"] == b"\xff\xd8\xffFAKEJPEG"
-        assert "Extract receipt details" in captured["stdin"]
+        p_arg = cmd[cmd.index("-p") + 1]
+        assert "Extract receipt details" in p_arg
 
         # Verify temp directory was cleaned up after context exit
         assert not os.path.exists(captured["cwd"])
