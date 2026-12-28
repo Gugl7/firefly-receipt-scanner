@@ -32,6 +32,7 @@ DEFAULT_COUNTRY = "AT"
 DEFAULT_LANGUAGE = "de"
 DEFAULT_OUTPUT_FORMAT: Literal["pdf", "png"] = "pdf"
 DEFAULT_WEBHOOK_TIMEOUT_SECONDS = 15.0
+DEFAULT_API_TIMEOUT_SECONDS = 30.0
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -54,6 +55,7 @@ class PollerConfig:
     country: str = DEFAULT_COUNTRY
     language: str = DEFAULT_LANGUAGE
     webhook_timeout: float = DEFAULT_WEBHOOK_TIMEOUT_SECONDS
+    api_timeout: float = DEFAULT_API_TIMEOUT_SECONDS
     max_receipts: int | None = None
 
     @classmethod
@@ -80,6 +82,11 @@ class PollerConfig:
             float(raw_timeout) if raw_timeout else DEFAULT_WEBHOOK_TIMEOUT_SECONDS
         )
 
+        raw_api_timeout = source.get("LIDL_API_TIMEOUT", "").strip()
+        api_timeout = (
+            float(raw_api_timeout) if raw_api_timeout else DEFAULT_API_TIMEOUT_SECONDS
+        )
+
         raw_max = source.get("LIDL_MAX_RECEIPTS", "").strip()
         max_receipts: int | None = None
         if raw_max:
@@ -96,6 +103,7 @@ class PollerConfig:
             country=country,
             language=language,
             webhook_timeout=webhook_timeout,
+            api_timeout=api_timeout,
             max_receipts=max_receipts,
         )
 
@@ -302,11 +310,13 @@ class LidlPlusAdapter:
         refresh_token: str,
         country: str = DEFAULT_COUNTRY,
         language: str = DEFAULT_LANGUAGE,
+        api_timeout: float = DEFAULT_API_TIMEOUT_SECONDS,
         api_factory: Any | None = None,
     ) -> None:
         self._refresh_token = refresh_token.strip()
         self._country = country
         self._language = language
+        self._api_timeout = api_timeout
         self._api_factory = api_factory
         self._client: Any | None = None
 
@@ -349,6 +359,9 @@ class LidlPlusAdapter:
             if is_auth_error(exc):
                 raise LidlAuthError(str(exc)) from exc
             raise
+
+        if hasattr(self._client, "_TIMEOUT"):
+            self._client._TIMEOUT = self._api_timeout
 
         return self._client
 
@@ -886,6 +899,7 @@ def run_poller(
         refresh_token=config.refresh_token,
         country=config.country,
         language=config.language,
+        api_timeout=config.api_timeout,
     )
     active_renderer = renderer or PlaywrightReceiptRenderer()
 
