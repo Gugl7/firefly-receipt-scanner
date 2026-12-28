@@ -1,8 +1,11 @@
 import asyncio
 import base64
 import json
+import os
 import random
 import re
+import shutil
+import tempfile
 import time
 from datetime import datetime
 from functools import lru_cache
@@ -542,6 +545,171 @@ def clean_schema_for_gemini(model_cls):
     return _strip(raw_schema)
 
 
+def _validate_parsed_payload(payload, response_model):
+    """Validate a dict or JSON string payload into the requested Pydantic response_model."""
+    if isinstance(payload, dict):
+        if response_model == MultiReceiptModel:
+            return validate_model_obj(MultiReceiptModel, payload)
+        if response_model == CsvRefineResponse:
+            return validate_model_obj(CsvRefineResponse, payload)
+        return validate_model_obj(ReceiptModel, payload)
+
+    text = payload if isinstance(payload, str) else json.dumps(payload)
+    if response_model == MultiReceiptModel:
+        return parse_multi_receipt_json(text)
+    if response_model == CsvRefineResponse:
+        return parse_csv_refine_json(text)
+    return parse_receipt_json(text)
+
+
+def _parse_agy_cli_output(raw_stdout: str, response_model=ReceiptModel):
+    """Parse JSON envelope returned by `agy -p ... --output-format json --json-schema ...`."""
+    raw = (raw_stdout or "").strip()
+    if not raw:
+        raise ValueError("Antigravity CLI returned empty output.")
+
+    try:
+        envelope = json.loads(raw)
+    except json.JSONDecodeError:
+        envelope = json.loads(extract_json_str(raw))
+
+    if isinstance(envelope, dict):
+        status = str(envelope.get("status", "")).upper()
+        if envelope.get("is_error") or status in ("ERROR", "FAILED", "CANCELED"):
+            err_detail = (
+                envelope.get("error")
+                or envelope.get("message")
+                or envelope.get("response")
+                or str(envelope)
+            )
+            raise RuntimeError(f"Antigravity CLI reported error ({status or 'ERROR'}): {err_detail}")
+
+        # 1. Preferred: structured_output populated by --json-schema
+        if envelope.get("structured_output") is not None:
+            return _validate_parsed_payload(envelope["structured_output"], response_model)
+
+        # 2. Envelope text/response fields
+        for key in ("response", "result", "text", "content"):
+            val = envelope.get(key)
+            if val is not None and (not isinstance(val, str) or val.strip()):
+                return _validate_parsed_payload(val, response_model)
+
+        # 3. Direct payload (already matches target model)
+        return _validate_parsed_payload(envelope, response_model)
+
+    return _validate_parsed_payload(envelope, response_model)
+
+
+async def _extract_with_agy(
+    prompt: str,
+    image_base64: str | None,
+    settings: Settings,
+    response_model=ReceiptModel,
+) -> ReceiptModel | MultiReceiptModel | CsvRefineResponse:
+    """Run receipt classification via the official Antigravity CLI (`agy -p`)."""
+    agy_bin = (getattr(settings, "agy_bin", None) or "agy").strip()
+    if os.path.sep in agy_bin:
+        resolved_bin = agy_bin if os.path.isfile(agy_bin) else None
+    else:
+        resolved_bin = shutil.which(agy_bin)
+
+    if not resolved_bin:
+        raise RuntimeError(
+            f"Antigravity CLI binary '{agy_bin}' was not found on PATH. "
+            "Install Antigravity CLI (`agy`) or set AGY_BIN to its full path."
+        )
+
+    timeout_secs = float(getattr(settings, "llm_timeout", 180.0))
+    agy_model = (getattr(settings, "agy_model", None) or "").strip() or None
+    agy_effort = (getattr(settings, "agy_effort", None) or "").strip() or None
+    agy_sandbox = bool(getattr(settings, "agy_sandbox", False))
+
+    clean_schema = clean_schema_for_gemini(response_model)
+
+    with tempfile.TemporaryDirectory(prefix="agy_receipt_") as tmpdir:
+        schema_path = os.path.join(tmpdir, "schema.json")
+        with open(schema_path, "w", encoding="utf-8") as sf:
+            json.dump(clean_schema, sf)
+
+        image_path = None
+        if image_base64:
+            image_path = os.path.join(tmpdir, "receipt.jpg")
+            with open(image_path, "wb") as img_f:
+                img_f.write(base64.b64decode(image_base64))
+
+        if image_path:
+            cli_prompt = (
+                f"Read the receipt image at {image_path} using read_file, then follow the "
+                "instructions provided on stdin and return ONLY JSON matching the schema."
+            )
+        else:
+            cli_prompt = (
+                "Follow the instructions and analyze the receipt/transaction data provided on stdin. "
+                "Return ONLY JSON matching the schema."
+            )
+
+        cmd = [
+            resolved_bin,
+            "-p",
+            cli_prompt,
+            "--output-format",
+            "json",
+            "--json-schema",
+            schema_path,
+            "--disable-slash-commands",
+        ]
+        if agy_model:
+            cmd.extend(["--model", agy_model])
+        if agy_effort:
+            cmd.extend(["--effort", agy_effort])
+        if agy_sandbox:
+            cmd.append("--sandbox")
+        if timeout_secs > 0:
+            cmd.extend(["--print-timeout", f"{int(timeout_secs)}s"])
+        if image_path:
+            cmd.extend(["--add-dir", tmpdir])
+
+        model_desc = agy_model or "default"
+        print(
+            f"Sending request to official Antigravity CLI ({resolved_bin}, model: {model_desc}, timeout: {timeout_secs:.0f}s)..."
+        )
+
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=tmpdir,
+        )
+
+        try:
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(
+                proc.communicate(input=prompt.encode("utf-8")),
+                timeout=timeout_secs + 10.0 if timeout_secs > 0 else None,
+            )
+        except asyncio.TimeoutError as e:
+            try:
+                proc.kill()
+                await proc.wait()
+            except Exception:
+                pass
+            raise TimeoutError(
+                f"Antigravity CLI timed out after {timeout_secs:.0f} seconds. "
+                "You can increase LLM_TIMEOUT in .env or set AGY_EFFORT=low for faster responses."
+            ) from e
+
+        stdout_text = stdout_bytes.decode("utf-8", errors="replace").strip()
+        stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
+
+        if proc.returncode != 0:
+            detail = stderr_text or stdout_text or f"exit code {proc.returncode}"
+            print(f"Antigravity CLI error (exit {proc.returncode}): {detail}")
+            raise RuntimeError(f"Antigravity CLI failed (exit {proc.returncode}): {detail}")
+
+        print("Received response from Antigravity CLI")
+        return _parse_agy_cli_output(stdout_text, response_model=response_model)
+
+
 async def _run_llm_extraction(
     prompt: str,
     image=None,
@@ -554,6 +722,11 @@ async def _run_llm_extraction(
 
     primary_provider = settings.effective_llm_provider
     fallback_enabled = getattr(settings, "llm_fallback_enabled", True)
+
+    async def _try_agy() -> ReceiptModel | MultiReceiptModel:
+        return await _extract_with_agy(
+            prompt, image_base64, settings, response_model=response_model
+        )
 
     async def _try_router() -> ReceiptModel | MultiReceiptModel:
         return await _extract_with_router(
@@ -647,6 +820,29 @@ async def _run_llm_extraction(
                 return validate_model_obj(CsvRefineResponse, parsed)
             return validate_model_obj(ReceiptModel, parsed)
         return parsed
+
+    if primary_provider == "agy":
+        try:
+            return await _try_agy()
+        except Exception as agy_err:
+            if fallback_enabled:
+                if settings.router_base_url:
+                    print(
+                        f"Warning: Antigravity CLI extraction failed ({agy_err}). Automatically falling back to local Ollama at {settings.router_base_url} (model: {settings.effective_router_model})..."
+                    )
+                    try:
+                        return await _try_router()
+                    except Exception as router_err:
+                        print(f"Fallback to local Ollama also failed: {router_err}")
+                if settings.google_ai_api_key:
+                    print(
+                        f"Warning: Antigravity CLI extraction failed ({agy_err}). Automatically falling back to Google Gemini ({settings.gemini_model})..."
+                    )
+                    try:
+                        return await _try_gemini()
+                    except Exception as gemini_err:
+                        print(f"Fallback to Gemini also failed: {gemini_err}")
+            raise agy_err
 
     if primary_provider == "9router":
         try:

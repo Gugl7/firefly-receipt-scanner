@@ -21,10 +21,28 @@ class Settings(BaseSettings):
     gemini_base_url: str | None = None
 
     if _PYDANTIC_V2:
-        # LLM Provider: "auto", "9router", "openai", or "gemini"
+        # LLM Provider: "auto", "agy", "9router", "ollama", "openai", or "gemini"
         llm_provider: str = Field(
             default="auto",
             validation_alias=AliasChoices("LLM_PROVIDER", "PROVIDER"),
+        )
+
+        # Official Antigravity CLI (`agy`) Configuration
+        agy_bin: str = Field(
+            default="agy",
+            validation_alias=AliasChoices("AGY_BIN", "ANTIGRAVITY_BIN", "AGY_CLI_PATH"),
+        )
+        agy_model: str | None = Field(
+            default=None,
+            validation_alias=AliasChoices("AGY_MODEL", "ANTIGRAVITY_MODEL"),
+        )
+        agy_effort: str | None = Field(
+            default=None,
+            validation_alias=AliasChoices("AGY_EFFORT", "ANTIGRAVITY_EFFORT"),
+        )
+        agy_sandbox: bool = Field(
+            default=False,
+            validation_alias=AliasChoices("AGY_SANDBOX", "ANTIGRAVITY_SANDBOX"),
         )
 
         # 9Router / OpenAI-compatible / Ollama Configuration
@@ -105,6 +123,10 @@ class Settings(BaseSettings):
         model_config = {"env_file": ".env", "extra": "ignore"}
     else:
         llm_provider: str = "auto"
+        agy_bin: str = "agy"
+        agy_model: str | None = None
+        agy_effort: str | None = None
+        agy_sandbox: bool = False
         router_base_url: str | None = None
         router_api_key: str = ""
         router_model: str | None = None
@@ -130,6 +152,15 @@ class Settings(BaseSettings):
                 "OLLAMA_HOST": "router_base_url",
                 "LLM_PROVIDER": "llm_provider",
                 "PROVIDER": "llm_provider",
+                "AGY_BIN": "agy_bin",
+                "ANTIGRAVITY_BIN": "agy_bin",
+                "AGY_CLI_PATH": "agy_bin",
+                "AGY_MODEL": "agy_model",
+                "ANTIGRAVITY_MODEL": "agy_model",
+                "AGY_EFFORT": "agy_effort",
+                "ANTIGRAVITY_EFFORT": "agy_effort",
+                "AGY_SANDBOX": "agy_sandbox",
+                "ANTIGRAVITY_SANDBOX": "agy_sandbox",
                 "ROUTER_API_KEY": "router_api_key",
                 "LLM_API_KEY": "router_api_key",
                 "OPENAI_API_KEY": "router_api_key",
@@ -175,6 +206,8 @@ class Settings(BaseSettings):
     @property
     def effective_llm_provider(self) -> str:
         provider = self.llm_provider.lower().strip()
+        if provider in ("agy", "antigravity", "agy-cli", "antigravity-cli"):
+            return "agy"
         if provider in ("9router", "router", "openai", "ollama", "local"):
             return "9router"
         if provider == "gemini":
