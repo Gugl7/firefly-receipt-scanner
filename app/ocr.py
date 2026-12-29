@@ -52,7 +52,16 @@ def _get_rapidocr_engine() -> Any:
         return _rapidocr_engine
     if _RapidOCRClass is None:
         return None
-    _rapidocr_engine = _RapidOCRClass()
+    # Explicit thread counts prevent ONNX Runtime from calling pthread_setaffinity_np
+    # on cores outside Docker's cpuset (which spams error code 22 in containers).
+    threads = max(1, min(4, os.cpu_count() or 2))
+    try:
+        _rapidocr_engine = _RapidOCRClass(
+            intra_op_num_threads=threads,
+            inter_op_num_threads=1,
+        )
+    except TypeError:
+        _rapidocr_engine = _RapidOCRClass()
     return _rapidocr_engine
 
 
