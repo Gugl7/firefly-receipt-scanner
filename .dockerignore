@@ -25,9 +25,12 @@ var/
 *.egg
 
 # Virtual Environment
+.venv/
 venv/
 ENV/
 env/
+lidl-poller/
+tests/
 
 # IDE
 .idea/
