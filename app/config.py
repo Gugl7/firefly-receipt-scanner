@@ -111,6 +111,12 @@ class Settings(BaseSettings):
                 "OCR_LANGUAGE", "TESSERACT_LANG", "TESSERACT_LANGUAGES"
             ),
         )
+        ocr_skip_llm: bool = Field(
+            default=False,
+            validation_alias=AliasChoices(
+                "OCR_SKIP_LLM", "OCR_REGEX_ONLY", "SKIP_LLM_FOR_OCR"
+            ),
+        )
 
         # LLM Request Timeout (seconds) - default 180s for local models & CPU inference
         llm_timeout: float = Field(
@@ -135,6 +141,7 @@ class Settings(BaseSettings):
         ocr_enabled: bool = False
         ocr_engine: str = "rapidocr"
         ocr_language: str = "eng+deu"
+        ocr_skip_llm: bool = False
         llm_timeout: float = 180.0
 
         class Config:
@@ -187,6 +194,9 @@ class Settings(BaseSettings):
                 "OCR_LANGUAGE": "ocr_language",
                 "TESSERACT_LANG": "ocr_language",
                 "TESSERACT_LANGUAGES": "ocr_language",
+                "OCR_SKIP_LLM": "ocr_skip_llm",
+                "OCR_REGEX_ONLY": "ocr_skip_llm",
+                "SKIP_LLM_FOR_OCR": "ocr_skip_llm",
                 "LLM_TIMEOUT": "llm_timeout",
                 "ROUTER_TIMEOUT": "llm_timeout",
                 "TIMEOUT_SECONDS": "llm_timeout",

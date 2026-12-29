@@ -1170,44 +1170,61 @@ async def extract_receipt_data(
                 ocr_text = None
 
         if ocr_text:
-            print("Sending OCR text to LLM (no image payload)...")
-            prompt = build_extraction_prompt(
-                categories,
-                budgets,
-                receipt_text=ocr_text,
-                system_prompt=system_prompt,
-                multi=False,
-            )
-            llm_res = await _run_llm_extraction(
-                prompt,
-                image=None,
-                image_base64=None,
-                settings=settings,
-                response_model=ReceiptModel,
-            )
-            llm_was_empty = False
-            if isinstance(llm_res, ReceiptModel):
-                receipt = llm_res
-            elif isinstance(llm_res, MultiReceiptModel) and llm_res.transactions:
-                receipt = llm_res.transactions[0]
-            else:
-                llm_was_empty = True
+            skip_llm = bool(getattr(settings, "ocr_skip_llm", False))
+            if skip_llm:
+                print("OCR_SKIP_LLM enabled: parsing OCR text with local regex only (skipping LLM)...")
                 receipt = ReceiptModel(
-                    date=datetime.now().strftime("%Y-%m-%d"),
+                    date="",
                     amount=0.0,
                     store_name="Unknown Store",
-                    description=ocr_text[:100].strip(),
-                    category=categories[0] if categories else "Groceries",
-                    budget=budgets[0] if budgets else "Monthly",
+                    description="Receipt",
+                    category=None,
+                    budget=None,
                 )
+                receipt = backfill_receipt_from_ocr(
+                    receipt, ocr_text, llm_was_empty=True
+                )
+                if not receipt.date:
+                    receipt.date = datetime.now().strftime("%Y-%m-%d")
+            else:
+                print("Sending OCR text to LLM (no image payload)...")
+                prompt = build_extraction_prompt(
+                    categories,
+                    budgets,
+                    receipt_text=ocr_text,
+                    system_prompt=system_prompt,
+                    multi=False,
+                )
+                llm_res = await _run_llm_extraction(
+                    prompt,
+                    image=None,
+                    image_base64=None,
+                    settings=settings,
+                    response_model=ReceiptModel,
+                )
+                llm_was_empty = False
+                if isinstance(llm_res, ReceiptModel):
+                    receipt = llm_res
+                elif isinstance(llm_res, MultiReceiptModel) and llm_res.transactions:
+                    receipt = llm_res.transactions[0]
+                else:
+                    llm_was_empty = True
+                    receipt = ReceiptModel(
+                        date=datetime.now().strftime("%Y-%m-%d"),
+                        amount=0.0,
+                        store_name="Unknown Store",
+                        description=ocr_text[:100].strip(),
+                        category=categories[0] if categories else "Groceries",
+                        budget=budgets[0] if budgets else "Monthly",
+                    )
 
-            if (receipt.amount or 0.0) <= 0.0 and receipt.store_name == "Unknown Store":
-                print("Warning: LLM returned empty defaults for OCR text; backfilling with regex parser.")
-                llm_was_empty = True
+                if (receipt.amount or 0.0) <= 0.0 and receipt.store_name == "Unknown Store":
+                    print("Warning: LLM returned empty defaults for OCR text; backfilling with regex parser.")
+                    llm_was_empty = True
 
-            receipt = backfill_receipt_from_ocr(
-                receipt, ocr_text, llm_was_empty=llm_was_empty
-            )
+                receipt = backfill_receipt_from_ocr(
+                    receipt, ocr_text, llm_was_empty=llm_was_empty
+                )
         else:
             prompt = build_extraction_prompt(
                 categories, budgets, system_prompt=system_prompt

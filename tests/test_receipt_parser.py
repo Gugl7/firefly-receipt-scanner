@@ -14,6 +14,7 @@ for mod in ["fastapi", "google", "google.genai", "httpx"]:
             sys.modules[mod] = MagicMock()
 
 from PIL import Image
+from app.config import Settings
 from app.models import MultiReceiptModel, ReceiptModel
 from app.receipt_parser import backfill_receipt_from_ocr, parse_receipt_text
 from app.receipt_processing import (
@@ -162,10 +163,56 @@ def test_single_receipt_ocr_prompt_and_backfill_integration():
     print("Single-receipt OCR prompt and backfill integration tests passed!")
 
 
+def test_ocr_skip_llm_regex_only():
+    print("Testing OCR_SKIP_LLM=true skips LLM and fills fields via regex...")
+    dummy_img = Image.new("RGB", (200, 200), color="white")
+    buf = io.BytesIO()
+    dummy_img.save(buf, format="JPEG")
+
+    skip_settings = Settings(
+        firefly_iii_url="http://firefly.test",
+        firefly_iii_token="tok",
+        OCR_ENABLED=True,
+        OCR_SKIP_LLM=True,
+    )
+    assert skip_settings.ocr_skip_llm is True
+
+    with patch(
+        "app.receipt_processing.get_settings",
+        return_value=skip_settings,
+    ), patch(
+        "app.receipt_processing.run_local_ocr",
+        return_value="BILLA\nBrot 2,50\nSUMME EUR 2,50\nBar 5,00\nRückgeld 2,50\n29.12.2026 14:10",
+    ), patch(
+        "app.receipt_processing._run_llm_extraction",
+        new=AsyncMock(),
+    ) as mock_llm, patch(
+        "app.receipt_processing.get_firefly_categories",
+        return_value=["Groceries"],
+    ), patch(
+        "app.receipt_processing.get_firefly_budgets",
+        return_value=["Monthly"],
+    ):
+        res = asyncio.run(
+            extract_receipt_data(buf.getvalue(), filename="billa.jpg", use_ocr=True)
+        )
+        mock_llm.assert_not_called()
+        assert res["store_name"] == "BILLA"
+        assert res["amount"] == 2.50
+        assert res["date"] == "2026-12-29"
+        assert res["time"] == "14:10"
+        assert res["payment_method"] == "cash"
+        assert res["category"] == ""
+        assert res["budget"] == ""
+
+    print("OCR_SKIP_LLM regex-only tests passed!")
+
+
 if __name__ == "__main__":
     test_parse_austrian_receipt()
     test_parse_cash_and_multiline_total()
     test_backfill_when_llm_returns_empty_defaults()
     test_clean_schema_enforces_required_fields()
     test_single_receipt_ocr_prompt_and_backfill_integration()
+    test_ocr_skip_llm_regex_only()
     print("\nAll receipt parser and OCR-LLM tests passed successfully!")
