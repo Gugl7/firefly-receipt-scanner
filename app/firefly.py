@@ -1,3 +1,4 @@
+import logging
 import json
 from datetime import datetime, timedelta
 from urllib.parse import urljoin
@@ -5,6 +6,8 @@ from urllib.parse import urljoin
 import requests
 
 from .config import get_settings
+
+logger = logging.getLogger(__name__)
 
 # Increase timeout for all requests
 TIMEOUT = 30
@@ -27,10 +30,10 @@ def get_firefly_categories():
             if "attributes" in category and "name" in category["attributes"]
         ]
     except requests.exceptions.Timeout:
-        print("Request to Firefly III timed out when fetching categories")
+        logger.warning("Request to Firefly III timed out when fetching categories")
         return []
     except Exception as e:
-        print(f"Error fetching categories: {e}")
+        logger.warning(f"Error fetching categories: {e}")
         return []
 
 
@@ -51,10 +54,10 @@ def get_firefly_budgets():
             if "attributes" in budget and "name" in budget["attributes"]
         ]
     except requests.exceptions.Timeout:
-        print("Request to Firefly III timed out when fetching budgets")
+        logger.warning("Request to Firefly III timed out when fetching budgets")
         return []
     except Exception as e:
-        print(f"Error fetching budgets: {e}")
+        logger.warning(f"Error fetching budgets: {e}")
         return []
 
 
@@ -78,10 +81,10 @@ def get_firefly_asset_accounts():
             if "attributes" in account and "name" in account["attributes"]
         ]
     except requests.exceptions.Timeout:
-        print("Request to Firefly III timed out when fetching asset accounts")
+        logger.warning("Request to Firefly III timed out when fetching asset accounts")
         return []
     except Exception as e:
-        print(f"Error fetching asset accounts: {e}")
+        logger.warning(f"Error fetching asset accounts: {e}")
         return []
 
 
@@ -98,7 +101,7 @@ def ensure_firefly_asset_account(account_name: str) -> bool:
         if any(a.strip().lower() == clean_name.lower() for a in existing):
             return True
     except Exception as e:
-        print(f"Warning: Failed to check existing asset accounts: {e}")
+        logger.warning(f"Warning: Failed to check existing asset accounts: {e}")
 
     settings = get_settings()
     if not settings.firefly_iii_url or not settings.firefly_iii_token:
@@ -117,17 +120,17 @@ def ensure_firefly_asset_account(account_name: str) -> bool:
     try:
         response = requests.post(url, headers=headers, json=payload, timeout=TIMEOUT)
         if response.status_code in (200, 201):
-            print(f"Created new asset account in Firefly III: {clean_name}")
+            logger.info(f"Created new asset account in Firefly III: {clean_name}")
             return True
         elif response.status_code == 422:
             # Might already exist or validation warning
-            print(f"Asset account '{clean_name}' creation returned 422 (may already exist).")
+            logger.info(f"Asset account '{clean_name}' creation returned 422 (may already exist).")
             return True
         else:
-            print(f"Failed to create asset account '{clean_name}': {response.status_code} {response.text}")
+            logger.warning(f"Failed to create asset account '{clean_name}': {response.status_code} {response.text}")
             return False
     except Exception as e:
-        print(f"Error ensuring asset account '{clean_name}': {e}")
+        logger.warning(f"Error ensuring asset account '{clean_name}': {e}")
         return False
 
 
@@ -176,7 +179,7 @@ def check_duplicate_transactions(
         response.raise_for_status()
         data = response.json().get("data", [])
     except Exception as e:
-        print(f"Warning: Could not check for duplicate transactions in Firefly III: {e}")
+        logger.warning(f"Warning: Could not check for duplicate transactions in Firefly III: {e}")
         return []
 
     duplicates = []
@@ -335,7 +338,7 @@ def create_firefly_transaction(
         date_obj = date_obj.replace(hour=h, minute=m, second=s)
         formatted_date = date_obj.strftime("%Y-%m-%dT%H:%M:%S")
     except ValueError:
-        print(f"Invalid date format: {receipt.date}. Using current datetime instead.")
+        logger.warning(f"Invalid date format: {receipt.date}. Using current datetime instead.")
         formatted_date = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
 
     raw_budget = getattr(receipt, "budget", None)
@@ -343,7 +346,12 @@ def create_firefly_transaction(
     if raw_budget:
         clean_b = str(raw_budget).strip()
         if clean_b and clean_b.lower() not in ("none", "null", ""):
-            budget_name = clean_b
+            # Firefly rejects unknown budget names (unlike categories, which it creates),
+            # so only send a budget that exists, using its canonical name.
+            existing = {b.lower(): b for b in (get_firefly_budgets() or [])}
+            budget_name = existing.get(clean_b.lower())
+            if budget_name is None:
+                logger.warning(f"Budget '{clean_b}' does not exist in Firefly III; creating transaction without budget")
 
     raw_cat = getattr(receipt, "category", None)
     category_name = None
@@ -373,7 +381,7 @@ def create_firefly_transaction(
         try:
             ensure_firefly_asset_account(effective_dest)
         except Exception as e:
-            print(f"Warning: Could not auto-ensure asset account '{effective_dest}': {e}")
+            logger.warning(f"Warning: Could not auto-ensure asset account '{effective_dest}': {e}")
         tx_data = {
             "type": "transfer",
             "date": formatted_date,
@@ -413,12 +421,12 @@ def create_firefly_transaction(
     payload = {"transactions": [tx_data]}
 
     try:
-        print(f"Sending transaction to Firefly III: {json.dumps(payload, indent=2)}")
+        logger.debug(f"Sending transaction to Firefly III: {json.dumps(payload, indent=2)}")
         response = requests.post(url, headers=headers, json=payload, timeout=TIMEOUT)
 
         # Log response details for debugging
-        print(f"Response status: {response.status_code}")
-        print(f"Response headers: {response.headers}")
+        logger.info(f"Response status: {response.status_code}")
+        logger.debug(f"Response headers: {response.headers}")
 
         if response.status_code in [200, 201]:  # Accept both 200 and 201 as success
             return response.json()
@@ -456,17 +464,17 @@ def create_firefly_transaction(
                 error_message += f" - {response.text}"
             raise Exception(error_message)
     except requests.exceptions.Timeout:
-        print("Request to Firefly III timed out when creating transaction")
+        logger.warning("Request to Firefly III timed out when creating transaction")
         raise Exception(
             "The request to Firefly III timed out. The server might be experiencing high load or connectivity issues."
         )
     except requests.exceptions.ConnectionError:
-        print("Connection error when creating transaction")
+        logger.warning("Connection error when creating transaction")
         raise Exception(
             "Could not connect to Firefly III. Please check your internet connection and Firefly III URL."
         )
     except requests.exceptions.RequestException as e:
-        print(f"Error creating transaction: {e}")
+        logger.warning(f"Error creating transaction: {e}")
         raise Exception(f"Error communicating with Firefly III: {str(e)}")
 
 
@@ -504,4 +512,4 @@ def attach_image_to_transaction(
         upload_url, headers=upload_headers, data=image_bytes, timeout=TIMEOUT
     )
     response.raise_for_status()
-    print(f"Attachment {attachment_id} uploaded for journal {transaction_journal_id}")
+    logger.info(f"Attachment {attachment_id} uploaded for journal {transaction_journal_id}")

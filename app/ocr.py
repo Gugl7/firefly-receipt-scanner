@@ -1,8 +1,12 @@
+import logging
 import os
 import shutil
 import subprocess
 import tempfile
 from typing import Optional
+
+logger = logging.getLogger(__name__)
+
 
 try:
     from PIL import Image
@@ -48,10 +52,10 @@ def extract_digital_text_from_pdf(pdf_bytes: bytes) -> Optional[str]:
         combined = "\n\n".join(pages_text).strip()
         # If we got at least 40 characters of digital text, use it
         if len(combined) >= 40:
-            print(f"Extracted {len(combined)} characters of digital text directly from PDF.")
+            logger.info(f"Extracted {len(combined)} characters of digital text directly from PDF.")
             return combined
     except Exception as e:
-        print(f"Note: Could not extract digital text from PDF: {e}")
+        logger.warning(f"Note: Could not extract digital text from PDF: {e}")
 
     return None
 
@@ -75,7 +79,7 @@ def perform_tesseract_ocr(
             if cleaned:
                 return cleaned
         except Exception as e:
-            print(f"pytesseract error: {e}")
+            logger.warning(f"pytesseract error: {e}")
             # If language not found (e.g. deu missing), fallback to eng
             if "deu" in language:
                 try:
@@ -112,9 +116,9 @@ def perform_tesseract_ocr(
                 if out:
                     return out
             else:
-                print(f"Tesseract CLI returned error {res.returncode}: {res.stderr[:200]}")
+                logger.warning(f"Tesseract CLI returned error {res.returncode}: {res.stderr[:200]}")
         except Exception as e:
-            print(f"Tesseract CLI execution error: {e}")
+            logger.warning(f"Tesseract CLI execution error: {e}")
         finally:
             if tmp_path and os.path.exists(tmp_path):
                 try:

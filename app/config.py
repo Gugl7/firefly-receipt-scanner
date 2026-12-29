@@ -15,6 +15,12 @@ class Settings(BaseSettings):
     firefly_iii_url: str = ""
     firefly_iii_token: str = ""
 
+    # Optional HTTP Basic auth for the web UI (any username; disabled when empty)
+    app_password: str = ""
+
+    # Max size per uploaded file in MB
+    max_upload_mb: int = 20
+
     # Google Gemini Configuration
     google_ai_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
