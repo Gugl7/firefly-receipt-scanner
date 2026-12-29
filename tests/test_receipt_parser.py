@@ -1,0 +1,171 @@
+import asyncio
+import io
+import os
+import sys
+from unittest.mock import AsyncMock, MagicMock, patch
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+for mod in ["fastapi", "google", "google.genai", "httpx"]:
+    try:
+        __import__(mod)
+    except (ImportError, AttributeError):
+        if mod not in sys.modules:
+            sys.modules[mod] = MagicMock()
+
+from PIL import Image
+from app.models import MultiReceiptModel, ReceiptModel
+from app.receipt_parser import backfill_receipt_from_ocr, parse_receipt_text
+from app.receipt_processing import (
+    build_extraction_prompt,
+    clean_schema_for_gemini,
+    extract_receipt_data,
+)
+
+
+def test_parse_austrian_receipt():
+    print("Testing parse_receipt_text on Austrian supermarket receipt...")
+    ocr_text = """
+    BILLA PLUS
+    Filiale 1234 Wien
+    BIO VOLLMILCH 1L 1,49 A
+    KORNSPITZ 4STK 2,49 A
+    Rabatt -0,50
+    Zwischensumme 3,98
+    SUMME EUR 3,48
+    MwSt 10% 0,32
+    MASTERCARD KONTAKTLOS
+    PAN: ************5678
+    Datum: 24.12. 2025 14:32:10
+    """
+    parsed = parse_receipt_text(ocr_text)
+    assert parsed["store_name"] == "BILLA PLUS", f"Got {parsed}"
+    assert parsed["amount"] == 3.48, f"Got {parsed}"
+    assert parsed["date"] == "2025-12-24", f"Got {parsed}"
+    assert parsed["time"] == "14:32", f"Got {parsed}"
+    assert parsed["payment_method"] == "card", f"Got {parsed}"
+    assert parsed["card_last_four"] == "5678", f"Got {parsed}"
+    assert parsed["transaction_type"] is None
+    print("Austrian receipt parsing tests passed!")
+
+
+def test_parse_cash_and_multiline_total():
+    print("Testing cash receipt with amount on next line after GESAMT...")
+    ocr_text = """
+    Bäckerei Muster GmbH
+    Semmel 0,90
+    Kaffee 3,20
+    GESAMT
+    EUR 4,10
+    Geg. Bar 10,00
+    Rückgeld 5,90
+    05.11.2025 08:15
+    """
+    parsed = parse_receipt_text(ocr_text)
+    assert parsed["store_name"] == "Bäckerei Muster GmbH", f"Got {parsed}"
+    assert parsed["amount"] == 4.10, f"Got {parsed}"
+    assert parsed["date"] == "2025-11-05", f"Got {parsed}"
+    assert parsed["time"] == "08:15", f"Got {parsed}"
+    assert parsed["payment_method"] == "cash", f"Got {parsed}"
+    assert parsed["card_last_four"] is None
+    print("Cash & multiline total parsing tests passed!")
+
+
+def test_backfill_when_llm_returns_empty_defaults():
+    print("Testing backfill_receipt_from_ocr when LLM returns empty defaults...")
+    ocr_text = """
+    HOFER KG
+    Bananen 1,99
+    GESAMTBETRAG 12,50 EUR
+    Bankomatkarte **** 4321
+    18.10.2025 17:45
+    """
+    empty_receipt = ReceiptModel()  # amount=0.0, store_name="Unknown Store", date=""
+    filled = backfill_receipt_from_ocr(empty_receipt, ocr_text, llm_was_empty=True)
+    assert filled.amount == 12.50
+    assert filled.store_name == "HOFER"
+    assert filled.date == "2025-10-18"
+    assert filled.time == "17:45"
+    assert filled.payment_method == "card"
+    assert filled.card_last_four == "4321"
+    assert filled.description == "Purchase at HOFER"
+
+    # Non-empty LLM values must NOT be overwritten
+    partial_receipt = ReceiptModel(
+        date="2025-10-18",
+        amount=12.50,
+        store_name="Hofer Markt",
+        description="Weekly groceries",
+        category="Groceries",
+        budget="Monthly",
+    )
+    preserved = backfill_receipt_from_ocr(partial_receipt, ocr_text)
+    assert preserved.store_name == "Hofer Markt"
+    assert preserved.description == "Weekly groceries"
+    assert preserved.time == "17:45"  # missing field backfilled
+    assert preserved.card_last_four == "4321"  # missing field backfilled
+    print("backfill_receipt_from_ocr tests passed!")
+
+
+def test_clean_schema_enforces_required_fields():
+    print("Testing clean_schema_for_gemini enforces required fields...")
+    rx_schema = clean_schema_for_gemini(ReceiptModel)
+    assert set(rx_schema.get("required", [])) >= {"date", "amount", "store_name", "description"}
+
+    multi_schema = clean_schema_for_gemini(MultiReceiptModel)
+    assert "transactions" in multi_schema.get("required", [])
+    defs = multi_schema.get("$defs") or multi_schema.get("definitions") or {}
+    assert "ReceiptModel" in defs
+    assert set(defs["ReceiptModel"].get("required", [])) >= {"date", "amount", "store_name", "description"}
+    print("clean_schema_for_gemini required fields tests passed!")
+
+
+def test_single_receipt_ocr_prompt_and_backfill_integration():
+    print("Testing single-receipt OCR prompt (multi=False) and end-to-end backfill...")
+    prompt = build_extraction_prompt(
+        ["Groceries"], ["Monthly"], receipt_text="SPAR\nSUMME 8,90", multi=False
+    )
+    assert "OCR receipt text below" in prompt
+    assert '"transactions": [' not in prompt
+    assert '"amount": 0.0' in prompt
+
+    dummy_img = Image.new("RGB", (200, 200), color="white")
+    buf = io.BytesIO()
+    dummy_img.save(buf, format="JPEG")
+
+    # Simulate LLM returning empty ReceiptModel defaults -> regex backfill fills the form!
+    with patch(
+        "app.receipt_processing.run_local_ocr",
+        return_value="SPAR SUPERMARKT\nMilch 1,49\nSUMME EUR 8,90\nVISA **** 9988\n12.11.2025 11:20",
+    ), patch(
+        "app.receipt_processing._run_llm_extraction",
+        new=AsyncMock(return_value=ReceiptModel()),
+    ) as mock_llm, patch(
+        "app.receipt_processing.get_firefly_categories",
+        return_value=["Groceries"],
+    ), patch(
+        "app.receipt_processing.get_firefly_budgets",
+        return_value=["Monthly"],
+    ):
+        res = asyncio.run(
+            extract_receipt_data(buf.getvalue(), filename="spar.jpg", use_ocr=True)
+        )
+        _, kwargs = mock_llm.call_args
+        assert kwargs.get("response_model") is ReceiptModel
+        assert res["store_name"] == "SPAR"
+        assert res["amount"] == 8.90
+        assert res["date"] == "2025-11-12"
+        assert res["time"] == "11:20"
+        assert res["payment_method"] == "card"
+        assert res["card_last_four"] == "9988"
+
+    print("Single-receipt OCR prompt and backfill integration tests passed!")
+
+
+if __name__ == "__main__":
+    test_parse_austrian_receipt()
+    test_parse_cash_and_multiline_total()
+    test_backfill_when_llm_returns_empty_defaults()
+    test_clean_schema_enforces_required_fields()
+    test_single_receipt_ocr_prompt_and_backfill_integration()
+    print("\nAll receipt parser and OCR-LLM tests passed successfully!")
