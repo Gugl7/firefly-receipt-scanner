@@ -118,6 +118,14 @@ class Settings(BaseSettings):
             ),
         )
 
+        # Generalized Receipt Queue / Inbox directory (for pollers like lidl, dm, action, revolut)
+        receipt_queue_dir: str = Field(
+            default="/data/queue",
+            validation_alias=AliasChoices(
+                "RECEIPT_QUEUE_DIR", "QUEUE_DIR", "INBOX_DIR"
+            ),
+        )
+
         # LLM Request Timeout (seconds) - default 180s for local models & CPU inference
         llm_timeout: float = Field(
             default=180.0,
@@ -142,6 +150,7 @@ class Settings(BaseSettings):
         ocr_engine: str = "rapidocr"
         ocr_language: str = "eng+deu"
         ocr_skip_llm: bool = False
+        receipt_queue_dir: str = "/data/queue"
         llm_timeout: float = 180.0
 
         class Config:
@@ -197,6 +206,9 @@ class Settings(BaseSettings):
                 "OCR_SKIP_LLM": "ocr_skip_llm",
                 "OCR_REGEX_ONLY": "ocr_skip_llm",
                 "SKIP_LLM_FOR_OCR": "ocr_skip_llm",
+                "RECEIPT_QUEUE_DIR": "receipt_queue_dir",
+                "QUEUE_DIR": "receipt_queue_dir",
+                "INBOX_DIR": "receipt_queue_dir",
                 "LLM_TIMEOUT": "llm_timeout",
                 "ROUTER_TIMEOUT": "llm_timeout",
                 "TIMEOUT_SECONDS": "llm_timeout",

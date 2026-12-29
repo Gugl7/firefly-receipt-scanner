@@ -5,6 +5,35 @@
 {% block content %}
 <h1>Receipt Scanner</h1>
 
+{% if queue_summary and queue_summary.total > 0 %}
+<div class="queue-inbox-banner" style="background: rgba(59, 130, 246, 0.1); border: 1px solid rgba(59, 130, 246, 0.35); border-radius: 10px; padding: 14px 16px; margin-bottom: 18px;">
+    <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
+        <div>
+            <strong>📥 {{ queue_summary.total }} queued receipt{{ 's' if queue_summary.total != 1 else '' }} ready for review</strong>
+            <div style="font-size: 0.88em; opacity: 0.85; margin-top: 4px;">
+                {% for src, cnt in queue_summary.by_source.items() %}
+                <span style="display: inline-block; margin-right: 8px;">{{ src }} ({{ cnt }})</span>
+                {% endfor %}
+            </div>
+        </div>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+            <form action="/queue/review" method="post" onsubmit="showLoading()" style="margin: 0;">
+                <input type="hidden" name="source" value="">
+                <button type="submit" class="btn" style="padding: 8px 14px; margin: 0;">Review All ({{ queue_summary.total }})</button>
+            </form>
+            {% if queue_summary.by_source|length > 1 %}
+                {% for src, cnt in queue_summary.by_source.items() %}
+                <form action="/queue/review" method="post" onsubmit="showLoading()" style="margin: 0;">
+                    <input type="hidden" name="source" value="{{ src }}">
+                    <button type="submit" class="btn" style="padding: 8px 12px; margin: 0; opacity: 0.88;">{{ src }} ({{ cnt }})</button>
+                </form>
+                {% endfor %}
+            {% endif %}
+        </div>
+    </div>
+</div>
+{% endif %}
+
 <div class="mode-tabs">
     <button type="button" class="tab-btn active" id="tab-files" onclick="setMode('files')">📁 Upload Files</button>
     <button type="button" class="tab-btn" id="tab-csv" onclick="setMode('csv')">📊 Import CSV</button>

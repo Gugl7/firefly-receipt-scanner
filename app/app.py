@@ -39,6 +39,12 @@ from .image_utils import (
     detect_file_extension,
     sanitize_filename,
 )
+from .queue_inbox import (
+    list_queued_receipts,
+    remove_queued_file_for_batch_item,
+    save_batch_queue_sources,
+    summarize_queue,
+)
 from .receipt_processing import (
     create_transaction_from_data,
     extract_receipt_data,
@@ -139,6 +145,7 @@ async def root(request: Request, cancel_batch: str | None = None):
         print("Using default asset account due to Firefly III connection issues")
 
     settings = get_settings()
+    queue_summary = summarize_queue(getattr(settings, "receipt_queue_dir", ""))
     return templates.TemplateResponse(
         "upload.html",
         {
@@ -146,8 +153,126 @@ async def root(request: Request, cancel_batch: str | None = None):
             "asset_accounts": asset_accounts,
             "ocr_enabled": getattr(settings, "ocr_enabled", False),
             "ocr_skip_llm": getattr(settings, "ocr_skip_llm", False),
+            "queue_summary": queue_summary,
         },
     )
+
+
+@app.post("/queue/review")
+async def review_queued_receipts(
+    request: Request,
+    source: str = Form(default=""),
+):
+    """Load staged receipts from RECEIPT_QUEUE_DIR (all or a specific source) into batch review."""
+    try:
+        cleanup_old_batches()
+        settings = get_settings()
+        queue_dir = getattr(settings, "receipt_queue_dir", "")
+        queued = list_queued_receipts(queue_dir, source_filter=source or None)
+
+        asset_accounts = get_firefly_asset_accounts() or ["Cash wallet"]
+        chosen_account = asset_accounts[0]
+
+        if not queued:
+            return templates.TemplateResponse(
+                "upload.html",
+                {
+                    "request": request,
+                    "asset_accounts": asset_accounts,
+                    "ocr_enabled": getattr(settings, "ocr_enabled", False),
+                    "ocr_skip_llm": getattr(settings, "ocr_skip_llm", False),
+                    "queue_summary": summarize_queue(queue_dir),
+                    "success_message": "No queued receipts found to review.",
+                },
+            )
+
+        batch_id = str(uuid.uuid4())
+        batch_dir = os.path.join(tempfile.gettempdir(), "receipt_scanner", batch_id)
+        os.makedirs(batch_dir, exist_ok=True)
+
+        queue_mapping: dict[str, str] = {}
+        first_bytes: bytes | None = None
+        first_filename: str | None = None
+        staged_count = 0
+
+        for item in queued:
+            try:
+                with open(item["path"], "rb") as f_src:
+                    content = f_src.read()
+            except OSError as e:
+                print(f"Warning: Could not read queued receipt {item['path']}: {e}")
+                continue
+            if not content:
+                continue
+
+            idx = staged_count
+            with open(os.path.join(batch_dir, f"{idx}.dat"), "wb") as f_out:
+                f_out.write(content)
+            with open(os.path.join(batch_dir, f"{idx}.name"), "w", encoding="utf-8") as f_name:
+                f_name.write(item["filename"])
+            queue_mapping[str(idx)] = item["path"]
+
+            if idx == 0:
+                first_bytes = content
+                first_filename = item["filename"]
+            staged_count += 1
+
+        if staged_count == 0 or first_bytes is None:
+            shutil.rmtree(batch_dir, ignore_errors=True)
+            return templates.TemplateResponse(
+                "upload.html",
+                {
+                    "request": request,
+                    "asset_accounts": asset_accounts,
+                    "ocr_enabled": getattr(settings, "ocr_enabled", False),
+                    "ocr_skip_llm": getattr(settings, "ocr_skip_llm", False),
+                    "queue_summary": summarize_queue(queue_dir),
+                    "success_message": "No readable queued receipts found.",
+                },
+            )
+
+        save_batch_queue_sources(batch_dir, queue_mapping)
+        print(
+            f"Loaded {staged_count} queued receipt(s) (source={source or 'all'}) into batch {batch_id}."
+        )
+
+        extracted_data = await extract_receipt_data(
+            first_bytes,
+            filename=first_filename or "receipt_1.pdf",
+        )
+        extracted_data = enrich_extracted_data_accounts(
+            extracted_data, asset_accounts, chosen_account
+        )
+        duplicates = check_duplicate_transactions(
+            extracted_data.get("date", ""),
+            extracted_data.get("amount", 0.0),
+            extracted_data.get("store_name", ""),
+        )
+        submission_id = str(uuid.uuid4())
+
+        return templates.TemplateResponse(
+            "review.html",
+            {
+                "request": request,
+                "extracted_data": extracted_data,
+                "batch_id": batch_id,
+                "current_index": 0,
+                "batch_total": staged_count,
+                "created_count": 0,
+                "asset_accounts": asset_accounts,
+                "duplicates": duplicates,
+                "submission_id": submission_id,
+            },
+        )
+    except Exception as e:
+        print(f"Error loading queued receipts: {str(e)}")
+        return templates.TemplateResponse(
+            "error.html",
+            {
+                "request": request,
+                "error_message": f"Error loading queued receipts: {str(e)}",
+            },
+        )
 
 
 @app.post("/extract")
@@ -670,6 +795,11 @@ async def create_transaction(
             if submission_id:
                 record_submission(submission_id, result)
             created_count += 1
+            if batch_id:
+                bdir = os.path.join(tempfile.gettempdir(), "receipt_scanner", batch_id)
+                remove_queued_file_for_batch_item(
+                    bdir, current_index, getattr(get_settings(), "receipt_queue_dir", "")
+                )
         elif action == "create_all":
             # 1. Create the current edited transaction first
             attachment_bytes, final_attachment_name = resolve_attachment(current_index)
@@ -748,6 +878,11 @@ async def create_transaction(
             created_count += 1
             if submission_id:
                 record_submission(submission_id, res0)
+            if batch_id:
+                bdir0 = os.path.join(tempfile.gettempdir(), "receipt_scanner", batch_id)
+                remove_queued_file_for_batch_item(
+                    bdir0, current_index, getattr(get_settings(), "receipt_queue_dir", "")
+                )
 
             # 2. Process all remaining items in the batch
             if batch_id:
@@ -815,6 +950,9 @@ async def create_transaction(
                                 filename=item_attachment_name,
                             )
                             created_count += 1
+                            remove_queued_file_for_batch_item(
+                                batch_dir, rem_idx, getattr(get_settings(), "receipt_queue_dir", "")
+                            )
                         except Exception as e:
                             print(f"Error creating transaction for item {rem_idx + 1}: {e}")
 
@@ -828,11 +966,17 @@ async def create_transaction(
                     "asset_accounts": get_firefly_asset_accounts(),
                     "ocr_enabled": getattr(settings, "ocr_enabled", False),
                     "ocr_skip_llm": getattr(settings, "ocr_skip_llm", False),
+                    "queue_summary": summarize_queue(getattr(settings, "receipt_queue_dir", "")),
                     "success_message": f"All {created_count} transactions created successfully!",
                 },
             )
         else:
             print(f"Skipped receipt {current_index + 1} of {batch_total}")
+            if batch_id:
+                bdir_skip = os.path.join(tempfile.gettempdir(), "receipt_scanner", batch_id)
+                remove_queued_file_for_batch_item(
+                    bdir_skip, current_index, getattr(get_settings(), "receipt_queue_dir", "")
+                )
 
         # 2. Check if there are more receipts in the batch
         next_index = current_index + 1
@@ -992,6 +1136,7 @@ async def create_transaction(
                 "asset_accounts": get_firefly_asset_accounts(),
                 "ocr_enabled": getattr(settings, "ocr_enabled", False),
                 "ocr_skip_llm": getattr(settings, "ocr_skip_llm", False),
+                "queue_summary": summarize_queue(getattr(settings, "receipt_queue_dir", "")),
                 "success_message": success_msg,
             },
         )

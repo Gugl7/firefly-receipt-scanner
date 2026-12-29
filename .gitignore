@@ -187,4 +187,5 @@ cython_debug/
 # Lidl poller runtime data & staged receipts
 lidl-poller/data/
 lidl-poller/queue/
+queue/
 lidl-poller/.env

@@ -8,9 +8,11 @@ services:
       - .env
     environment:
       - HOME=/root
+      - RECEIPT_QUEUE_DIR=/data/queue
     volumes:
       - /root/.local/bin/agy:/usr/local/bin/agy:ro
       - /root/.gemini:/root/.gemini
+      - ./queue:/data/queue
     restart: unless-stopped
 
   lidl-poller:
@@ -25,5 +27,5 @@ services:
       - QUEUE_DIR=/data/queue
     volumes:
       - ./lidl-poller/data:/data/db
-      - ./lidl-poller/queue:/data/queue
+      - ./queue/lidl:/data/queue
     restart: unless-stopped
