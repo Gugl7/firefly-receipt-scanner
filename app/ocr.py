@@ -20,13 +20,15 @@ try:
 except ImportError:
     pytesseract = None
 
+_rapidocr_import_error: Optional[str] = None
 try:
     from rapidocr_onnxruntime import RapidOCR as _RapidOCRClass
-except ImportError:
+except Exception as _e1:
     try:
         from rapidocr import RapidOCR as _RapidOCRClass
-    except ImportError:
+    except Exception as _e2:
         _RapidOCRClass = None
+        _rapidocr_import_error = f"{_e1} / {_e2}"
 
 from .image_utils import prepare_ocr_image
 
@@ -190,6 +192,8 @@ def perform_rapidocr(image) -> Optional[str]:
 
     engine = _get_rapidocr_engine()
     if engine is None:
+        if _rapidocr_import_error:
+            print(f"RapidOCR is unavailable: {_rapidocr_import_error}")
         return None
 
     try:
@@ -344,8 +348,14 @@ def run_local_ocr(
         text = perform_rapidocr(ocr_image)
         if text:
             return text
-        if selected in ("rapidocr", "rapid", "onnx", "auto"):
+        if is_tesseract_installed():
             print("RapidOCR unavailable or returned no text; falling back to Tesseract.")
             return perform_tesseract_ocr(ocr_image, language=language)
+        return None
+
+    # Explicit tesseract requested: fall back to RapidOCR if tesseract binary is absent
+    if not is_tesseract_installed() and is_rapidocr_installed():
+        print("Tesseract is not installed in this image; falling back to RapidOCR.")
+        return perform_rapidocr(ocr_image)
 
     return perform_tesseract_ocr(ocr_image, language=language)

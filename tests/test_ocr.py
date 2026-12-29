@@ -203,22 +203,37 @@ def test_run_local_ocr_dispatch_and_fallback():
         mock_rapid.assert_called_once()
         mock_tess.assert_not_called()
 
-    # 2. RapidOCR returns None -> falls back to Tesseract
+    # 2. RapidOCR returns None -> falls back to Tesseract when installed
     with patch("app.ocr.perform_rapidocr", return_value=None), patch(
+        "app.ocr.is_tesseract_installed", return_value=True
+    ), patch(
         "app.ocr.perform_tesseract_ocr", return_value="FALLBACK TESSERACT"
     ) as mock_tess:
         out = run_local_ocr(small_preview, raw_bytes=raw_bytes, engine="rapidocr")
         assert out == "FALLBACK TESSERACT"
         mock_tess.assert_called_once()
 
-    # 3. Explicit engine="tesseract" skips RapidOCR
+    # 3. Explicit engine="tesseract" skips RapidOCR when Tesseract is installed
     with patch("app.ocr.perform_rapidocr") as mock_rapid, patch(
+        "app.ocr.is_tesseract_installed", return_value=True
+    ), patch(
         "app.ocr.perform_tesseract_ocr", return_value="DIRECT TESSERACT"
     ) as mock_tess:
         out = run_local_ocr(small_preview, raw_bytes=raw_bytes, engine="tesseract")
         assert out == "DIRECT TESSERACT"
         mock_rapid.assert_not_called()
         mock_tess.assert_called_once()
+
+    # 4. Explicit engine="tesseract" falls back to RapidOCR if Tesseract is not installed
+    with patch("app.ocr.is_tesseract_installed", return_value=False), patch(
+        "app.ocr.is_rapidocr_installed", return_value=True
+    ), patch(
+        "app.ocr.perform_rapidocr", return_value="FALLBACK RAPIDOCR"
+    ) as mock_rapid, patch("app.ocr.perform_tesseract_ocr") as mock_tess:
+        out = run_local_ocr(small_preview, raw_bytes=raw_bytes, engine="tesseract")
+        assert out == "FALLBACK RAPIDOCR"
+        mock_rapid.assert_called_once()
+        mock_tess.assert_not_called()
 
     print("run_local_ocr dispatch and fallback tests passed!")
 
