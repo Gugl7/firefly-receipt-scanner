@@ -34,7 +34,7 @@ _KNOWN_STORES: list[tuple[str, re.Pattern[str]]] = [
     ("MPREIS", re.compile(r"\bmpreis\b", re.IGNORECASE)),
     ("H&M", re.compile(r"\bh\s?&\s?m\b", re.IGNORECASE)),
     ("Müller", re.compile(r"(?m)^\s*m(?:ü|ue)ller\s*$|\bm(?:ü|ue)ller[\s-]+(?:drogerie|handels|(?:markt|fil|filiale)\b|\d{3})", re.IGNORECASE)),
-    ("dm", re.compile(r"(?m)^\s*dm\s*$|\bdm(?:[\s-]*drogerie|\s+(?:fil|filiale|markt)\b)", re.IGNORECASE)),
+    ("dm", re.compile(r"(?m)^\s*dm\s*$|\bdm(?:[\s-]*drogerie|\.(?:at|de)\b|\s+(?:fil|filiale|markt)\b|bio\b)|\bhier\s+bin\s+ich\s+mensch\b|\batu\s*35195908\b", re.IGNORECASE)),
     ("REWE", re.compile(r"\brewe\b", re.IGNORECASE)),
     ("EDEKA", re.compile(r"\bedeka\b", re.IGNORECASE)),
     ("ALDI", re.compile(r"\baldi\b", re.IGNORECASE)),
@@ -143,7 +143,7 @@ _ATM_KEYWORDS = re.compile(
     re.IGNORECASE,
 )
 _GENERIC_HEADER = re.compile(
-    r"\b(?:rechnung|kassa|kasse|kassenbon|kassabon|kopie|beleg|filiale|datum|zeit|"
+    r"\b(?:rechnung|kassa|kasse|kassenbon|kassabon|kopie|beleg|filiale|datum|zeit|sco|"
     r"willkommen|danke|quittung|duplicate|invoice|receipt|www\.|http|steuer|uid|atu\d|"
     r"pos|branch|tel\.?|telefon|fax|eur|summe|gesamt|total|str\.|straße|strasse|gasse|platz)\b",
     re.IGNORECASE,
@@ -323,14 +323,23 @@ def extract_date_and_time(
 
 
 def extract_store_name(text: str, trace: list[str] | None = None) -> str | None:
-    """Detect known store name or clean header line from OCR text."""
+    """Detect known store name (header first, then full text) or clean header line from OCR text."""
     heading = text[:800]
     for name, pattern in _KNOWN_STORES:
         m = pattern.search(heading)
         if m:
             if trace is not None:
-                trace.append(f"store_name={name!r} (known store match: {m.group(0)!r})")
+                trace.append(f"store_name={name!r} (known store match in header: {m.group(0)!r})")
             return name
+
+    # If the top logo was an image (common in digital PDFs like dm), check full text/footer
+    if len(text) > 800:
+        for name, pattern in _KNOWN_STORES:
+            m = pattern.search(text)
+            if m:
+                if trace is not None:
+                    trace.append(f"store_name={name!r} (known store match in body/footer: {m.group(0)!r})")
+                return name
 
     # Fallback: check the first 3 non-empty lines for a clean merchant title
     lines = [ln.strip(" *•-=|_") for ln in text.splitlines() if ln.strip()]

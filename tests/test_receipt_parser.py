@@ -132,6 +132,33 @@ def test_inline_bar_and_tolerant_dates():
     assert lidl_parsed["payment_method"] == "card", f"Got {lidl_parsed}"
     assert lidl_parsed["card_last_four"] == "9940", f"Got {lidl_parsed}"
 
+    # Real dm digital PDF where top logo is an image and dm.at / dmBio appear in body/footer
+    dm_ocr = """
+    SCO
+    28.10.2026 17:59 0199/2 126019/11 1541
+    EUR
+    Denkmit Farb&Schmutzfangtücher 2,45 1
+    dmBio Dink.Vollk.Locken 500g 1,80 9
+    ---------------------------- ------------
+    SUMME 12,65
+    Mastercard EUR -12,65
+    1/2/4274************************00934740
+    Buchung Debit Mastercard Contactless
+    XXXXXXXXXXXX9940
+    28.10.2026 18:00:00
+    Total-EFT EUR: 12.65
+    Öffnungszeiten auf dm.at
+    Hier bin ich Mensch
+    ATU 35195908
+    """
+    dm_parsed = parse_receipt_text(dm_ocr, log_trace=True)
+    assert dm_parsed["store_name"] == "dm", f"Got {dm_parsed}"
+    assert dm_parsed["amount"] == 12.65, f"Got {dm_parsed}"
+    assert dm_parsed["date"] == "2026-10-28", f"Got {dm_parsed}"
+    assert dm_parsed["time"] == "17:59", f"Got {dm_parsed}"
+    assert dm_parsed["payment_method"] == "card", f"Got {dm_parsed}"
+    assert dm_parsed["card_last_four"] == "9940", f"Got {dm_parsed}"
+
     print("Inline Bar and tolerant date tests passed!")
 
 
