@@ -91,6 +91,25 @@ def test_inline_bar_and_tolerant_dates():
     assert parse_receipt_text("Datum: 29.12,2026")["date"] == "2026-12-29"
     assert parse_receipt_text("29. Dez 2026")["date"] == "2026-12-29"
     assert parse_receipt_text("Zahlung: Bar 50.00")["payment_method"] == "cash"
+    # Loyalty card (Kundenkarte) must NOT override Bar / cash payment
+    loyalty_cash_ocr = """
+    BILLA
+    Milch 1,49
+    SUMME EUR 1,49
+    Bar 50.00
+    Rückgeld 48,51
+    Kundenkarte
+    xXxxxXxxX1097
+    29.12.2026 14:20
+    """
+    loyalty_parsed = parse_receipt_text(loyalty_cash_ocr, log_trace=True)
+    assert loyalty_parsed["payment_method"] == "cash", f"Got {loyalty_parsed}"
+    assert loyalty_parsed["card_last_four"] is None, f"Got {loyalty_parsed}"
+    # Glued date+time with no space between year and HH:MM:SS (e.g. "04-11-202617:21:19")
+    glued = parse_receipt_text("04-11-202617:21:19", log_trace=True)
+    assert glued["date"] == "2026-11-04", f"Got {glued}"
+    assert glued["time"] == "17:21", f"Got {glued}"
+
     print("Inline Bar and tolerant date tests passed!")
 
 

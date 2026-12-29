@@ -78,6 +78,13 @@ _STANDALONE_AMOUNT = re.compile(
 )
 
 # Dates:
+# 0. Combined date+time where OCR omitted the space between year and HH:MM (e.g. "04-11-202617:21:19")
+_DATE_DMY_GLUED_TIME = re.compile(
+    r"(?<!\d)(\d{1,2})\s*([.,/-])\s*(\d{1,2})\s*([.,/-])\s*(20\d{2})\s*([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?"
+)
+_DATE_ISO_GLUED_TIME = re.compile(
+    r"(?<!\d)(20\d{2})\s*[-./]\s*(\d{1,2})\s*[-./]\s*(\d{1,2})\s*([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?"
+)
 # 1. ISO: YYYY-MM-DD or YYYY.MM.DD or YYYY/MM/DD
 _DATE_ISO = re.compile(r"(?<!\d)(\d{4})\s*[-./]\s*(\d{1,2})\s*[-./]\s*(\d{1,2})(?!\d)")
 # 2. European DMY: DD.MM.YYYY, DD-MM-YYYY, DD/MM/YYYY, DD.MM.YY, plus OCR comma/space typos like "29.12,2026" or "29. 12. 2026"
@@ -102,8 +109,8 @@ _DATE_TEXT_MONTH = re.compile(
     re.IGNORECASE,
 )
 
-# Time: HH:MM (optional :SS)
-_TIME_RE = re.compile(r"(?<!\d)([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?(?!\d)")
+# Time: HH:MM (optional :SS); negative lookbehind on ':' prevents matching MM:SS tail of HH:MM:SS
+_TIME_RE = re.compile(r"(?<![\d:])([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?(?!\d)")
 
 # Payment method & card last 4
 _CARD_KEYWORDS = re.compile(
@@ -119,9 +126,15 @@ _CASH_KEYWORDS = re.compile(
     r"^\s*bar\b",
     re.IGNORECASE | re.MULTILINE,
 )
+_LOYALTY_CARD_LINE = re.compile(
+    r"\b(?:kundenkarte|kunden[- ]?nr\.?|jö\s*karte|jö\s*bonus|bonuskarte|treuekarte|"
+    r"clubkarte|vorteilscard|vorteilskarte|mitgliedskarte|sammelkarte|"
+    r"payback|lidl\s*plus|loyalty|member(?:ship)?\s*(?:card|nr|no))\b",
+    re.IGNORECASE,
+)
 _CARD_LAST4_PATTERNS = [
-    re.compile(r"(?:pan|karte|card|nr\.?|account)\s*[:#]?\s*(?:[*xX•.\- ]{2,})(\d{4})\b", re.IGNORECASE),
-    re.compile(r"(?:\*{3,}|[xX]{3,}|•{3,}|\.{3,})\s*(\d{4})\b"),
+    re.compile(r"\b(?:pan|karte|card|nr\.?|account)[ \t]*[:#]?[ \t]*(?:[*xX•.\- ]{2,})(\d{4})\b", re.IGNORECASE),
+    re.compile(r"(?:\*{3,}|[xX]{3,}|•{3,}|\.{3,})[ \t]*(\d{4})\b"),
 ]
 _ATM_KEYWORDS = re.compile(
     r"\b(?:barabhebung|geldautomat|atm\s+withdrawal|cash\s+withdrawal)\b",
@@ -227,13 +240,30 @@ def extract_date_and_time(
 
     for line in text.splitlines():
         line_date: str | None = None
+        line_time: str | None = None
         matched_token: str | None = None
 
-        m_iso = _DATE_ISO.search(line)
-        if m_iso:
-            line_date = _valid_date(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3)))
+        m_iso_glued = _DATE_ISO_GLUED_TIME.search(line)
+        if m_iso_glued:
+            line_date = _valid_date(int(m_iso_glued.group(1)), int(m_iso_glued.group(2)), int(m_iso_glued.group(3)))
             if line_date:
-                matched_token = m_iso.group(0)
+                matched_token = m_iso_glued.group(0)
+                line_time = f"{int(m_iso_glued.group(4)):02d}:{m_iso_glued.group(5)}"
+
+        if not line_date:
+            m_dmy_glued = _DATE_DMY_GLUED_TIME.search(line)
+            if m_dmy_glued and not (m_dmy_glued.group(2) == "," and m_dmy_glued.group(4) == ","):
+                line_date = _valid_date(int(m_dmy_glued.group(5)), int(m_dmy_glued.group(3)), int(m_dmy_glued.group(1)))
+                if line_date:
+                    matched_token = m_dmy_glued.group(0)
+                    line_time = f"{int(m_dmy_glued.group(6)):02d}:{m_dmy_glued.group(7)}"
+
+        if not line_date:
+            m_iso = _DATE_ISO.search(line)
+            if m_iso:
+                line_date = _valid_date(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3)))
+                if line_date:
+                    matched_token = m_iso.group(0)
 
         if not line_date:
             for m_dmy in _DATE_DMY.finditer(line):
@@ -260,10 +290,14 @@ def extract_date_and_time(
         if line_date and not found_date:
             found_date = line_date
             date_src = f"{matched_token!r} on line {line.strip()!r}"
-            m_time = _TIME_RE.search(line)
-            if m_time:
-                found_time = f"{int(m_time.group(1)):02d}:{m_time.group(2)}"
-                time_src = f"{m_time.group(0)!r} on date line"
+            if line_time:
+                found_time = line_time
+                time_src = f"{line_time!r} glued to date"
+            else:
+                m_time = _TIME_RE.search(line)
+                if m_time:
+                    found_time = f"{int(m_time.group(1)):02d}:{m_time.group(2)}"
+                    time_src = f"{m_time.group(0)!r} on date line"
 
     if not found_time:
         m_time = _TIME_RE.search(text)
@@ -316,29 +350,50 @@ def extract_store_name(text: str, trace: list[str] | None = None) -> str | None:
     return None
 
 
+def _strip_loyalty_lines(text: str) -> str:
+    """Remove loyalty/customer card lines (and the following masked-number line) before payment card detection."""
+    lines = text.splitlines()
+    kept: list[str] = []
+    skip_next = False
+    for line in lines:
+        if _LOYALTY_CARD_LINE.search(line):
+            skip_next = True
+            continue
+        if skip_next:
+            skip_next = False
+            # Skip immediately following line if it's just a masked loyalty card number
+            if re.search(r"(?:\*{3,}|[xX]{3,}|•{3,}|\.{3,})[ \t]*\d{4}\b", line):
+                continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
 def extract_payment_info(
     text: str, trace: list[str] | None = None
 ) -> tuple[str | None, str | None]:
     """Extract payment_method ('card' | 'cash' | None) and card_last_four."""
+    payment_text = _strip_loyalty_lines(text)
+
     last_four: str | None = None
     last4_match: str | None = None
     for pat in _CARD_LAST4_PATTERNS:
-        m = pat.search(text)
+        m = pat.search(payment_text)
         if m:
             last_four = m.group(1)
             last4_match = m.group(0)
             break
 
-    card_m = _CARD_KEYWORDS.search(text)
-    cash_m = _CASH_KEYWORDS.search(text)
+    card_m = _CARD_KEYWORDS.search(payment_text)
+    cash_m = _CASH_KEYWORDS.search(payment_text)
 
     method: str | None = None
-    if last_four:
+    if last_four and (card_m or not cash_m):
         method = "card"
     elif cash_m:
         # Prefer explicit cash match (e.g. "Bar 50.00", "Rückgeld") over incidental card words
-        # in footers (e.g. "Wir akzeptieren VISA/Mastercard") when no card digits were printed.
+        # or loyalty/unattributed masked numbers when no payment card keyword was found.
         method = "cash"
+        last_four = None
     elif card_m:
         method = "card"
 
