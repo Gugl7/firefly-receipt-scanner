@@ -25,6 +25,7 @@ from .firefly import (
 )
 from .image_utils import process_image
 from .ocr import run_local_ocr
+from .receipt_parser import backfill_receipt_from_ocr
 from .models import (
     CsvRefineResponse,
     CsvTransactionUpdate,
@@ -305,21 +306,21 @@ async def _extract_with_router(
     if settings.router_api_key:
         headers["Authorization"] = f"Bearer {settings.router_api_key}"
 
-    user_content = [
-        {
-            "type": "text",
-            "text": prompt,
-        }
-    ]
     if image_base64:
-        user_content.append(
+        user_content: str | list[dict] = [
+            {
+                "type": "text",
+                "text": prompt,
+            },
             {
                 "type": "image_url",
                 "image_url": {
                     "url": f"data:image/jpeg;base64,{image_base64}",
                 },
-            }
-        )
+            },
+        ]
+    else:
+        user_content = prompt
 
     payload = {
         "model": settings.effective_router_model,
@@ -329,6 +330,7 @@ async def _extract_with_router(
                 "content": user_content,
             }
         ],
+        "temperature": 0,
         "response_format": {"type": "json_object"},
     }
 
@@ -392,10 +394,15 @@ async def _extract_with_router(
 
     print(f"Received response from {endpoint_label}")
     if response_model == MultiReceiptModel:
-        return parse_multi_receipt_json(content)
-    if response_model == CsvRefineResponse:
-        return parse_csv_refine_json(content)
-    return parse_receipt_json(content)
+        parsed_res = parse_multi_receipt_json(content)
+    elif response_model == CsvRefineResponse:
+        parsed_res = parse_csv_refine_json(content)
+    else:
+        parsed_res = parse_receipt_json(content)
+
+    if isinstance(parsed_res, ReceiptModel) and parsed_res.amount == 0.0 and parsed_res.store_name == "Unknown Store":
+        print(f"Warning: {endpoint_label} returned empty receipt defaults. Raw preview: {content[:400]}")
+    return parsed_res
 
 
 def build_extraction_prompt(
@@ -403,6 +410,7 @@ def build_extraction_prompt(
     budgets: list[str],
     receipt_text: str | None = None,
     system_prompt: str | None = None,
+    multi: bool = True,
 ) -> str:
     today_str = datetime.now().strftime("%Y-%m-%d")
 
@@ -415,7 +423,7 @@ def build_extraction_prompt(
             "------------------------------------------------\n\n"
         )
 
-    if receipt_text:
+    if receipt_text and multi:
         prompt = (
             custom_instructions
             + "Please analyze the provided text and extract all transactions found in it.\n"
@@ -468,7 +476,17 @@ def build_extraction_prompt(
         )
         return prompt
 
-    target_desc = "the attached receipt image"
+    if receipt_text:
+        target_desc = "the OCR receipt text below"
+        text_block = (
+            "\n\n--- RECEIPT TEXT START ---\n"
+            + receipt_text
+            + "\n--- RECEIPT TEXT END ---"
+        )
+    else:
+        target_desc = "the attached receipt image"
+        text_block = ""
+
     prompt = (
         custom_instructions
         + f"Please analyze {target_desc} and extract the following details:\n"
@@ -492,8 +510,9 @@ def build_extraction_prompt(
         "10) transaction_type ('withdrawal', 'transfer', or 'deposit'). Default is 'withdrawal'. If this receipt represents an ATM cash withdrawal or a transfer between accounts, specify 'transfer'.\n"
         "11) destination_account (if transaction_type is 'transfer', the receiving asset account name e.g. 'Cash wallet' or 'Savings'; otherwise null).\n"
         "12) is_split_payment (boolean, true if the receipt was paid with multiple payment methods OR split with friends where part is an expense and part is paid for someone else; otherwise false).\n"
-        "13) splits (if is_split_payment is true, list of split objects with 'split_type' ('withdrawal' or 'transfer'), 'amount', optional 'destination_account' (friend's name if transfer), optional 'description', and optional 'payment_method'; otherwise empty list []).\n\n"
-        "Return ONLY a valid JSON object matching this schema:\n"
+        "13) splits (if is_split_payment is true, list of split objects with 'split_type' ('withdrawal' or 'transfer'), 'amount', optional 'destination_account' (friend's name if transfer), optional 'description', and optional 'payment_method'; otherwise empty list [])."
+        + text_block
+        + "\n\nReturn ONLY a valid JSON object matching this schema:\n"
         "{\n"
         '  "date": "YYYY-MM-DD",\n'
         '  "time": "HH:MM",\n'
@@ -542,7 +561,34 @@ def clean_schema_for_gemini(model_cls):
             return [_strip(x) for x in d]
         return d
 
-    return _strip(raw_schema)
+    cleaned = _strip(raw_schema)
+
+    # Ensure core fields are marked required so strict JSON-schema providers (agy, Gemini)
+    # cannot satisfy the schema with an empty {} or {"transactions": [{}]}.
+    def _enforce_required(node):
+        if not isinstance(node, dict):
+            return
+        props = node.get("properties")
+        if isinstance(props, dict):
+            if {"date", "amount", "store_name", "description"}.issubset(props.keys()):
+                existing = list(node.get("required") or [])
+                for req in ("date", "amount", "store_name", "description"):
+                    if req not in existing:
+                        existing.append(req)
+                node["required"] = existing
+            elif "transactions" in props:
+                existing = list(node.get("required") or [])
+                if "transactions" not in existing:
+                    existing.append("transactions")
+                node["required"] = existing
+        for def_key in ("$defs", "definitions"):
+            defs = node.get(def_key)
+            if isinstance(defs, dict):
+                for sub in defs.values():
+                    _enforce_required(sub)
+
+    _enforce_required(cleaned)
+    return cleaned
 
 
 def _validate_parsed_payload(payload, response_model):
@@ -1126,20 +1172,26 @@ async def extract_receipt_data(
         if ocr_text:
             print("Sending OCR text to LLM (no image payload)...")
             prompt = build_extraction_prompt(
-                categories, budgets, receipt_text=ocr_text, system_prompt=system_prompt
+                categories,
+                budgets,
+                receipt_text=ocr_text,
+                system_prompt=system_prompt,
+                multi=False,
             )
             llm_res = await _run_llm_extraction(
                 prompt,
                 image=None,
                 image_base64=None,
                 settings=settings,
-                response_model=MultiReceiptModel,
+                response_model=ReceiptModel,
             )
-            if isinstance(llm_res, MultiReceiptModel) and llm_res.transactions:
-                receipt = llm_res.transactions[0]
-            elif isinstance(llm_res, ReceiptModel):
+            llm_was_empty = False
+            if isinstance(llm_res, ReceiptModel):
                 receipt = llm_res
+            elif isinstance(llm_res, MultiReceiptModel) and llm_res.transactions:
+                receipt = llm_res.transactions[0]
             else:
+                llm_was_empty = True
                 receipt = ReceiptModel(
                     date=datetime.now().strftime("%Y-%m-%d"),
                     amount=0.0,
@@ -1148,6 +1200,14 @@ async def extract_receipt_data(
                     category=categories[0] if categories else "Groceries",
                     budget=budgets[0] if budgets else "Monthly",
                 )
+
+            if (receipt.amount or 0.0) <= 0.0 and receipt.store_name == "Unknown Store":
+                print("Warning: LLM returned empty defaults for OCR text; backfilling with regex parser.")
+                llm_was_empty = True
+
+            receipt = backfill_receipt_from_ocr(
+                receipt, ocr_text, llm_was_empty=llm_was_empty
+            )
         else:
             prompt = build_extraction_prompt(
                 categories, budgets, system_prompt=system_prompt
