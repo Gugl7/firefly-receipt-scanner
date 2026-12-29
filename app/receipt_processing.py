@@ -1099,13 +1099,16 @@ async def extract_receipt_data(
         ocr_text = None
         if effective_use_ocr:
             lang = getattr(settings, "ocr_language", "eng+deu")
-            print(f"Local OCR enabled. Extracting text locally (lang: {lang})...")
+            engine = getattr(settings, "ocr_engine", "rapidocr")
+            print(f"Local OCR enabled. Extracting text locally (engine: {engine}, lang: {lang})...")
             try:
                 ocr_text = run_local_ocr(
                     image,
                     raw_bytes=raw_bytes,
                     is_pdf=is_pdf,
                     language=lang,
+                    engine=engine,
+                    filename=fname,
                 )
                 if ocr_text and len(ocr_text.strip()) >= 15:
                     print(

@@ -3,7 +3,7 @@ import os
 import re
 
 from fastapi import UploadFile
-from PIL import Image
+from PIL import Image, ImageOps
 
 try:
     import pypdfium2 as pdfium
@@ -124,6 +124,7 @@ async def process_image(
         # Open the image using PIL
         try:
             img = Image.open(io.BytesIO(contents))
+            img = ImageOps.exif_transpose(img)
         except Exception as e:
             raise ValueError(
                 f"Could not identify image or document format for '{fname or 'receipt'}'. "
@@ -143,3 +144,62 @@ async def process_image(
     img.save(buffer, format="JPEG", quality=85)
 
     return img, buffer.getvalue()
+
+
+def prepare_ocr_image(
+    raw_bytes: bytes,
+    filename: str | None = None,
+    max_dimension: int = 3200,
+) -> Image.Image:
+    """
+    Decode raw image or PDF bytes at high resolution for local OCR.
+
+    Unlike `process_image` (which downscales to a small preview/vision JPEG),
+    this preserves up to `max_dimension` px on the longest side and applies
+    EXIF orientation transposition so rotated phone photos are read upright.
+    """
+    fname = filename or ""
+    pdf_idx = raw_bytes[:1024].find(b"%PDF-")
+    is_pdf = pdf_idx != -1 or fname.lower().endswith(".pdf")
+
+    if is_pdf:
+        if pdfium is None:
+            raise RuntimeError("pypdfium2 is required to render PDF receipts for OCR.")
+        pdf_data = raw_bytes[pdf_idx:] if pdf_idx > 0 else raw_bytes
+        pdf = pdfium.PdfDocument(pdf_data)
+        if len(pdf) == 0:
+            raise ValueError("The uploaded PDF contains no pages.")
+
+        max_pages = min(len(pdf), 3)
+        rendered = []
+        for i in range(max_pages):
+            page = pdf[i]
+            longest = max(page.get_width(), page.get_height(), 1)
+            scale = min(3.0, max_dimension / longest)
+            rendered.append(page.render(scale=scale).to_pil())
+
+        if len(rendered) == 1:
+            img = rendered[0]
+        else:
+            total_w = max(p.width for p in rendered)
+            total_h = sum(p.height for p in rendered)
+            stitched = Image.new("RGB", (total_w, total_h), (255, 255, 255))
+            y = 0
+            for p in rendered:
+                stitched.paste(p, (0, y))
+                y += p.height
+            img = stitched
+    else:
+        img = Image.open(io.BytesIO(raw_bytes))
+        img = ImageOps.exif_transpose(img)
+
+    if img.mode != "RGB":
+        img = img.convert("RGB")
+
+    longest = max(img.width, img.height)
+    if longest > max_dimension:
+        scale = max_dimension / longest
+        new_size = (max(1, round(img.width * scale)), max(1, round(img.height * scale)))
+        img = img.resize(new_size, Image.LANCZOS)
+
+    return img

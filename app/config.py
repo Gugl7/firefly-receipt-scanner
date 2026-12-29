@@ -102,7 +102,7 @@ class Settings(BaseSettings):
             ),
         )
         ocr_engine: str = Field(
-            default="tesseract",
+            default="rapidocr",
             validation_alias=AliasChoices("OCR_ENGINE", "LOCAL_OCR_ENGINE"),
         )
         ocr_language: str = Field(
@@ -133,7 +133,7 @@ class Settings(BaseSettings):
         llm_fallback_enabled: bool = True
         account_card_mappings: str = ""
         ocr_enabled: bool = False
-        ocr_engine: str = "tesseract"
+        ocr_engine: str = "rapidocr"
         ocr_language: str = "eng+deu"
         llm_timeout: float = 180.0
 

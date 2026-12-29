@@ -1,8 +1,10 @@
 FROM python:3.13-slim
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
-# Install Tesseract OCR and language packs for local OCR
+# Install system libraries for RapidOCR (OpenCV) and Tesseract OCR fallback
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgl1 \
+    libglib2.0-0 \
     tesseract-ocr \
     tesseract-ocr-eng \
     tesseract-ocr-deu \

@@ -1,8 +1,9 @@
+import io
 import os
 import shutil
 import subprocess
 import tempfile
-from typing import Optional
+from typing import Any, Iterable, Optional
 
 try:
     from PIL import Image
@@ -19,10 +20,192 @@ try:
 except ImportError:
     pytesseract = None
 
+try:
+    from rapidocr_onnxruntime import RapidOCR as _RapidOCRClass
+except ImportError:
+    try:
+        from rapidocr import RapidOCR as _RapidOCRClass
+    except ImportError:
+        _RapidOCRClass = None
+
+from .image_utils import prepare_ocr_image
+
+_rapidocr_engine: Any = None
+
 
 def is_tesseract_installed() -> bool:
     """Check if the tesseract CLI binary is available on the system."""
     return shutil.which("tesseract") is not None
+
+
+def is_rapidocr_installed() -> bool:
+    """Check if RapidOCR is importable."""
+    return _RapidOCRClass is not None
+
+
+def _get_rapidocr_engine() -> Any:
+    """Lazily initialize and cache the RapidOCR ONNX engine."""
+    global _rapidocr_engine
+    if _rapidocr_engine is not None:
+        return _rapidocr_engine
+    if _RapidOCRClass is None:
+        return None
+    _rapidocr_engine = _RapidOCRClass()
+    return _rapidocr_engine
+
+
+def order_ocr_lines(
+    detections: Iterable[tuple[Any, str] | tuple[Any, str, float]],
+    min_confidence: float = 0.2,
+) -> str:
+    """
+    Reconstruct receipt lines from OCR bounding boxes with tilt compensation.
+
+    Receipt OCR often splits the left item-name column from the right price
+    column into separate detections, and a slight camera tilt can shift the
+    price column vertically by almost a full line height. This estimates the
+    median horizontal line slope and groups detections at the same tilted level
+    into a single row, ordered left-to-right.
+    """
+    parsed: list[dict[str, float | str]] = []
+    slopes: list[float] = []
+
+    for item in detections:
+        if len(item) < 2:
+            continue
+        box = item[0]
+        raw_text = item[1]
+        score = float(item[2]) if len(item) >= 3 and item[2] is not None else 1.0
+
+        text = str(raw_text).strip() if raw_text is not None else ""
+        if not text or score < min_confidence:
+            continue
+
+        try:
+            pts = [(float(p[0]), float(p[1])) for p in box]
+        except Exception:
+            continue
+        if len(pts) < 4:
+            continue
+
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        left, right = min(xs), max(xs)
+        top, bottom = min(ys), max(ys)
+        height = max(1.0, bottom - top)
+        center_x = (left + right) / 2.0
+        center_y = (top + bottom) / 2.0
+
+        # Estimate tilt from top edge (p0 -> p1) of reasonably wide lines
+        dx = pts[1][0] - pts[0][0]
+        if len(text) >= 5 and dx >= 40.0:
+            s = (pts[1][1] - pts[0][1]) / dx
+            if abs(s) < 0.25:
+                slopes.append(s)
+
+        parsed.append(
+            {
+                "text": text,
+                "left": left,
+                "center_x": center_x,
+                "center_y": center_y,
+                "height": height,
+            }
+        )
+
+    if not parsed:
+        return ""
+
+    slopes.sort()
+    slope = slopes[len(slopes) // 2] if len(slopes) >= 3 else 0.0
+
+    for entry in parsed:
+        entry["level"] = float(entry["center_y"]) - float(entry["center_x"]) * slope
+
+    parsed.sort(key=lambda e: float(e["level"]))
+
+    rows: list[list[dict[str, float | str]]] = []
+    for entry in parsed:
+        if not rows:
+            rows.append([entry])
+            continue
+        first = rows[-1][0]
+        threshold = min(float(first["height"]), float(entry["height"])) * 0.55
+        if abs(float(first["level"]) - float(entry["level"])) > threshold:
+            rows.append([entry])
+        else:
+            rows[-1].append(entry)
+
+    lines = [
+        " ".join(str(e["text"]) for e in sorted(row, key=lambda e: float(e["left"])))
+        for row in rows
+    ]
+    return "\n".join(lines).strip()
+
+
+def _extract_rapidocr_detections(raw_output: Any) -> list[tuple[Any, str, float]]:
+    """
+    Normalize outputs from both `rapidocr-onnxruntime` and `rapidocr` v2/v3.
+    - rapidocr-onnxruntime returns `(result, elapse)` where `result` is `[[box, text, score], ...]`.
+    - rapidocr v2/v3 returns an object with `.boxes`, `.txts`, `.scores`.
+    """
+    if raw_output is None:
+        return []
+
+    # rapidocr v2/v3 RapidOCROutput object
+    if hasattr(raw_output, "boxes") and hasattr(raw_output, "txts"):
+        boxes = raw_output.boxes
+        txts = raw_output.txts
+        scores = getattr(raw_output, "scores", None)
+        if boxes is None or txts is None:
+            return []
+        detections: list[tuple[Any, str, float]] = []
+        for idx, (box, txt) in enumerate(zip(boxes, txts)):
+            score = float(scores[idx]) if scores is not None and idx < len(scores) else 1.0
+            detections.append((box, str(txt), score))
+        return detections
+
+    # rapidocr-onnxruntime tuple `(result, elapse)`
+    result = raw_output[0] if isinstance(raw_output, tuple) and len(raw_output) >= 1 else raw_output
+    if not result:
+        return []
+
+    detections = []
+    for entry in result:
+        if isinstance(entry, (list, tuple)) and len(entry) >= 2:
+            box = entry[0]
+            txt = str(entry[1])
+            score = float(entry[2]) if len(entry) >= 3 and entry[2] is not None else 1.0
+            detections.append((box, txt, score))
+    return detections
+
+
+def perform_rapidocr(image) -> Optional[str]:
+    """
+    Run local RapidOCR (PP-OCR via ONNX Runtime) on a PIL Image and rejoin
+    split item/price columns using tilt-aware row ordering.
+    """
+    if image is None:
+        return None
+
+    engine = _get_rapidocr_engine()
+    if engine is None:
+        return None
+
+    try:
+        # Encode as lossless PNG bytes so RapidOCR/OpenCV decodes exact RGB->BGR channels
+        buf = io.BytesIO()
+        img_rgb = image.convert("RGB") if getattr(image, "mode", None) != "RGB" else image
+        img_rgb.save(buf, format="PNG")
+        raw_output = engine(buf.getvalue())
+        detections = _extract_rapidocr_detections(raw_output)
+        if not detections:
+            return None
+        ordered = order_ocr_lines(detections)
+        return ordered or None
+    except Exception as e:
+        print(f"RapidOCR error: {e}")
+        return None
 
 
 def extract_digital_text_from_pdf(pdf_bytes: bytes) -> Optional[str]:
@@ -130,11 +313,14 @@ def run_local_ocr(
     raw_bytes: Optional[bytes] = None,
     is_pdf: bool = False,
     language: str = "eng+deu",
+    engine: str = "rapidocr",
+    filename: Optional[str] = None,
 ) -> Optional[str]:
     """
     Main entry point for local text extraction.
     1. If PDF: tries direct digital text extraction first.
-    2. If no digital text or image: runs Tesseract OCR.
+    2. Decodes full-resolution (up to 3200px) EXIF-corrected image from raw_bytes when available.
+    3. Runs the selected OCR engine (`rapidocr` by default, with automatic fallback to `tesseract`).
     Returns cleaned text string or None if OCR is unavailable/empty.
     """
     # Step 1: Check for digital PDF text
@@ -143,6 +329,23 @@ def run_local_ocr(
         if digital_text:
             return digital_text
 
-    # Step 2: Run Tesseract on the rendered/uploaded image
-    return perform_tesseract_ocr(image, language=language)
+    # Step 2: Prepare high-resolution, EXIF-corrected image for OCR
+    ocr_image = image
+    if raw_bytes:
+        try:
+            ocr_image = prepare_ocr_image(raw_bytes, filename=filename)
+        except Exception as e:
+            print(f"Note: Could not decode high-res OCR image, using preview image: {e}")
+            ocr_image = image
 
+    # Step 3: Dispatch to requested OCR engine
+    selected = (engine or "rapidocr").lower().strip()
+    if selected in ("rapidocr", "rapid", "onnx", "auto"):
+        text = perform_rapidocr(ocr_image)
+        if text:
+            return text
+        if selected in ("rapidocr", "rapid", "onnx", "auto"):
+            print("RapidOCR unavailable or returned no text; falling back to Tesseract.")
+            return perform_tesseract_ocr(ocr_image, language=language)
+
+    return perform_tesseract_ocr(ocr_image, language=language)
