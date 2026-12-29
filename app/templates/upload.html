@@ -58,11 +58,13 @@
             <small class="helper-text">Used for rows where no card or account mapping is detected.</small>
         </div>
 
+        {% if not ocr_skip_llm %}
         <div class="form-group">
             <label for="csv_system_prompt">Custom LLM Instructions / System Prompt (Optional):</label>
             <textarea id="csv_system_prompt" name="csv_system_prompt" rows="2" placeholder="e.g. Categorize Shell as Fuel with Car budget, ATM withdrawals are transfers to Cash wallet, column 3 has merchant name..."></textarea>
             <small class="helper-text">Special instructions forwarded to the AI model to refine categories, budgets, merchants, or account mappings from your CSV.</small>
         </div>
+        {% endif %}
 
         <button type="submit" id="submit-csv-btn" class="btn">Import CSV Transactions</button>
     </div>
@@ -75,11 +77,13 @@
             <small class="helper-text">Paste text for a single receipt or multiple transactions (e.g. email receipts, SMS alerts, expense lists). Multiple transactions will be parsed into a batch for sequential review.</small>
         </div>
 
+        {% if not ocr_skip_llm %}
         <div class="form-group">
             <label for="text_system_prompt">Custom LLM Instructions / System Prompt (Optional):</label>
             <textarea id="text_system_prompt" name="text_system_prompt" rows="2" placeholder="e.g. Focus on merchant name, set budget to Monthly for all items..."></textarea>
             <small class="helper-text">Special instructions forwarded to the AI model during extraction.</small>
         </div>
+        {% endif %}
 
         <button type="submit" id="submit-text-btn" class="btn">Extract From Text</button>
     </div>
