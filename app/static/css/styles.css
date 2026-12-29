@@ -743,4 +743,40 @@ input:focus, select:focus, textarea:focus {
         flex: 1;
     }
 }
+
+.ocr-output-details {
+    margin: 12px 0 16px;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    background: #f8fafc;
+    overflow: hidden;
+}
+
+.ocr-output-summary {
+    padding: 10px 14px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #334155;
+    cursor: pointer;
+    user-select: none;
+}
+
+.ocr-output-summary:hover {
+    background: #f1f5f9;
+}
+
+.ocr-output-pre {
+    margin: 0;
+    padding: 12px 14px;
+    border-top: 1px solid #e2e8f0;
+    background: #ffffff;
+    color: #1e293b;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12px;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 280px;
+    overflow-y: auto;
+}
  

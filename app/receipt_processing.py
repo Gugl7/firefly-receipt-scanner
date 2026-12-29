@@ -1223,6 +1223,7 @@ async def extract_receipt_data(
             "original_file_base64": original_file_base64,
             "original_filename": fname,
             "is_pdf": is_pdf,
+            "ocr_text": ocr_text.strip() if ocr_text else "",
             "transaction_type": (getattr(receipt, "transaction_type", "withdrawal") or "withdrawal").strip().lower(),
             "destination_account": (getattr(receipt, "destination_account", "") or "").strip(),
         }

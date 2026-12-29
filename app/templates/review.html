@@ -29,6 +29,13 @@
 </div>
 {% endif %}
 
+{% if extracted_data.ocr_text %}
+<details class="ocr-output-details">
+    <summary class="ocr-output-summary">📝 Extracted OCR Text ({{ extracted_data.ocr_text|length }} chars)</summary>
+    <pre class="ocr-output-pre">{{ extracted_data.ocr_text }}</pre>
+</details>
+{% endif %}
+
 <div id="duplicate-warning" class="duplicate-warning" style="{% if not duplicates %}display: none;{% endif %}">
     <div class="duplicate-warning-header">
         <span class="duplicate-icon">⚠️</span>
