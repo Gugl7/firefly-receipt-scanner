@@ -110,6 +110,28 @@ def test_inline_bar_and_tolerant_dates():
     assert glued["date"] == "2026-11-04", f"Got {glued}"
     assert glued["time"] == "17:21", f"Got {glued}"
 
+    # Real Lidl receipt with Fil.Nr. 0554 AND masked Debit Mastercard XXXXXXXXXXXX9940
+    lidl_ocr = """
+    Lidl Osterreich GmbH
+    Davidgasse 47
+    1100 Wien
+    zu zahlen 37,42
+    Karte 37,42
+    Debit Mastercard
+    contactless
+    XXXXXXXXXXXX9940
+    14.12.2026 19:18:19
+    Summe 5,18 32,24 37,42
+    Wien,10.Bezirk (Fil.Nr. 0554)
+    """
+    lidl_parsed = parse_receipt_text(lidl_ocr, log_trace=True)
+    assert lidl_parsed["store_name"] == "Lidl", f"Got {lidl_parsed}"
+    assert lidl_parsed["amount"] == 37.42, f"Got {lidl_parsed}"
+    assert lidl_parsed["date"] == "2026-12-14", f"Got {lidl_parsed}"
+    assert lidl_parsed["time"] == "19:18", f"Got {lidl_parsed}"
+    assert lidl_parsed["payment_method"] == "card", f"Got {lidl_parsed}"
+    assert lidl_parsed["card_last_four"] == "9940", f"Got {lidl_parsed}"
+
     print("Inline Bar and tolerant date tests passed!")
 
 
