@@ -145,6 +145,7 @@ async def root(request: Request, cancel_batch: str | None = None):
             "request": request,
             "asset_accounts": asset_accounts,
             "ocr_enabled": getattr(settings, "ocr_enabled", False),
+            "ocr_skip_llm": getattr(settings, "ocr_skip_llm", False),
         },
     )
 
@@ -819,11 +820,14 @@ async def create_transaction(
 
                 shutil.rmtree(batch_dir, ignore_errors=True)
 
+            settings = get_settings()
             return templates.TemplateResponse(
                 "upload.html",
                 {
                     "request": request,
                     "asset_accounts": get_firefly_asset_accounts(),
+                    "ocr_enabled": getattr(settings, "ocr_enabled", False),
+                    "ocr_skip_llm": getattr(settings, "ocr_skip_llm", False),
                     "success_message": f"All {created_count} transactions created successfully!",
                 },
             )
@@ -980,11 +984,14 @@ async def create_transaction(
         else:
             success_msg = "Batch processing finished (no transactions were created)."
 
+        settings = get_settings()
         return templates.TemplateResponse(
             "upload.html",
             {
                 "request": request,
                 "asset_accounts": get_firefly_asset_accounts(),
+                "ocr_enabled": getattr(settings, "ocr_enabled", False),
+                "ocr_skip_llm": getattr(settings, "ocr_skip_llm", False),
                 "success_message": success_msg,
             },
         )

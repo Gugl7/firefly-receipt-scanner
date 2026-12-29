@@ -1137,10 +1137,13 @@ async def extract_receipt_data(
             budgets = ["Monthly", "Weekly", "Other"]
             print("Using default budgets due to Firefly III connection issues")
 
-        # Check if local OCR is enabled
+        # Check if local OCR is enabled (OCR_SKIP_LLM also implies local OCR)
         settings = get_settings()
+        skip_llm = bool(getattr(settings, "ocr_skip_llm", False))
         effective_use_ocr = (
-            use_ocr if use_ocr is not None else getattr(settings, "ocr_enabled", False)
+            use_ocr
+            if use_ocr is not None
+            else (getattr(settings, "ocr_enabled", False) or skip_llm)
         )
         ocr_text = None
         if effective_use_ocr:

@@ -21,10 +21,11 @@
             <div id="file-count-badge" class="file-count-badge" style="display: none;"></div>
         </div>
 
+        {% if not ocr_skip_llm %}
         <div class="form-group checkbox-group" style="margin-top: 6px; margin-bottom: 16px;">
             <label class="checkbox-label" style="display: flex; align-items: center; gap: 8px; font-weight: 500; cursor: pointer;">
                 <input type="checkbox" id="use_ocr" name="use_ocr" value="true" {% if ocr_enabled %}checked{% endif %}>
-                <span>⚡ <strong>Use local OCR</strong> (extract text locally with Tesseract to save tokens &amp; enable text-only models)</span>
+                <span>⚡ <strong>Use local OCR</strong> (extract text locally to save tokens &amp; enable text-only models)</span>
             </label>
         </div>
 
@@ -33,6 +34,7 @@
             <textarea id="system_prompt" name="system_prompt" rows="2" placeholder="e.g. Focus on handwritten tip, dates are DD/MM/YYYY, store name is near the logo, split 50 cash 20 card..."></textarea>
             <small class="helper-text">Special instructions forwarded to the AI model so it knows what to pay closer attention to when extracting your receipt(s).</small>
         </div>
+        {% endif %}
 
         <button type="submit" id="submit-btn" class="btn">Extract Receipt Data</button>
     </div>
