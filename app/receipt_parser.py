@@ -1,9 +1,9 @@
 """
 Deterministic regex-based receipt parser for Austrian, German, and English receipts.
 
-Used as a reliable fallback/backfill after local OCR so core fields (amount, date,
-time, store_name, payment_method, card_last_four) are still populated even if the
-LLM returns empty or partial output.
+Used as a reliable fallback/backfill (or standalone parser when OCR_SKIP_LLM=true)
+after local OCR so core fields (amount, date, time, store_name, payment_method,
+card_last_four) are extracted deterministically with clear debug logging.
 """
 
 from datetime import datetime
@@ -77,10 +77,30 @@ _STANDALONE_AMOUNT = re.compile(
     re.IGNORECASE,
 )
 
-# Dates: DD.MM.YYYY (tolerant of OCR spaces after dots), YYYY-MM-DD, DD/MM/YYYY, DD.MM.YY
-_DATE_DMY_DOT = re.compile(r"(?<!\d)(\d{1,2})\s*\.\s*(\d{1,2})\s*\.\s*(\d{2,4})(?!\d)")
-_DATE_ISO = re.compile(r"(?<!\d)(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)")
-_DATE_DMY_SLASH = re.compile(r"(?<!\d)(\d{1,2})/(\d{1,2})/(\d{2,4})(?!\d)")
+# Dates:
+# 1. ISO: YYYY-MM-DD or YYYY.MM.DD or YYYY/MM/DD
+_DATE_ISO = re.compile(r"(?<!\d)(\d{4})\s*[-./]\s*(\d{1,2})\s*[-./]\s*(\d{1,2})(?!\d)")
+# 2. European DMY: DD.MM.YYYY, DD-MM-YYYY, DD/MM/YYYY, DD.MM.YY, plus OCR comma/space typos like "29.12,2026" or "29. 12. 2026"
+_DATE_DMY = re.compile(r"(?<!\d)(\d{1,2})\s*([.,/-])\s*(\d{1,2})\s*([.,/-])\s*(\d{2,4})(?!\d)")
+# 3. German/English month names: e.g. "29. Dez 2026", "29. Dezember 2026", "29 Dec 2026"
+_MONTH_MAP = {
+    "jan": 1, "jän": 1, "jaen": 1, "januar": 1, "jänner": 1, "january": 1,
+    "feb": 2, "februar": 2, "february": 2,
+    "mär": 3, "maer": 3, "märz": 3, "maerz": 3, "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "mai": 5, "may": 5,
+    "jun": 6, "juni": 6, "june": 6,
+    "jul": 7, "juli": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "okt": 10, "oktober": 10, "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dez": 12, "dezember": 12, "dec": 12, "december": 12,
+}
+_DATE_TEXT_MONTH = re.compile(
+    r"(?<!\d)(\d{1,2})\.?\s+(" + "|".join(_MONTH_MAP.keys()) + r")\.?\s+(\d{2,4})(?!\d)",
+    re.IGNORECASE,
+)
 
 # Time: HH:MM (optional :SS)
 _TIME_RE = re.compile(r"(?<!\d)([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?(?!\d)")
@@ -92,7 +112,10 @@ _CARD_KEYWORDS = re.compile(
     re.IGNORECASE,
 )
 _CASH_KEYWORDS = re.compile(
-    r"\b(?:barzahlung|geg\.?\s*bar|bar\s+gegeben|wechselgeld|rückgeld|rueckgeld|retourgeld|cash)\b|"
+    r"\b(?:barzahlung|geg\.?\s*bar|gegeben\s+bar|bezahlt\s+bar|zahlung\s+bar|"
+    r"bar\s+gegeben|wechselgeld|rückgeld|rueckgeld|retourgeld|cash)\b|"
+    r"\bbar\s+(?:(?:eur|€)\s*)?\d{1,7}[.,]\d{2}\b|"
+    r"(?:eur|€)\s+bar\b|"
     r"^\s*bar\b",
     re.IGNORECASE | re.MULTILINE,
 )
@@ -130,10 +153,10 @@ def _parse_number(raw: str) -> float | None:
         return None
 
 
-def extract_amount(text: str) -> float | None:
+def extract_amount(text: str, trace: list[str] | None = None) -> float | None:
     """Extract the receipt total amount from OCR text."""
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    candidates: list[float] = []
+    candidates: list[tuple[float, str]] = []
 
     for idx, line in enumerate(lines):
         if not _TOTAL_LABEL.search(line) or _IGNORE_TOTAL_LINE.search(line):
@@ -149,27 +172,35 @@ def extract_amount(text: str) -> float | None:
             raw = m.group(1) or m.group(2)
             val = _parse_number(raw)
             if val is not None:
-                candidates.append(val)
+                candidates.append((val, search_line))
                 continue
 
         bare_matches = list(_BARE_AMOUNT.finditer(search_line))
         if bare_matches:
             val = _parse_number(bare_matches[-1].group(1))
             if val is not None:
-                candidates.append(val)
+                candidates.append((val, search_line))
 
     if candidates:
-        return candidates[-1]
+        val, src_line = candidates[-1]
+        if trace is not None:
+            trace.append(f"amount={val} (matched total line: {src_line!r})")
+        return val
 
     # Fallback: if there is exactly one EUR-marked amount anywhere in the receipt
     all_eur = [
-        _parse_number(m.group(1) or m.group(2))
+        (_parse_number(m.group(1) or m.group(2)), m.group(0))
         for m in _EUR_AMOUNT.finditer(text)
     ]
-    all_eur = [v for v in all_eur if v is not None]
+    all_eur = [(v, s) for v, s in all_eur if v is not None]
     if len(all_eur) == 1:
-        return all_eur[0]
+        val, raw_match = all_eur[0]
+        if trace is not None:
+            trace.append(f"amount={val} (single EUR amount fallback: {raw_match!r})")
+        return val
 
+    if trace is not None:
+        trace.append("amount=None (no total line matched)")
     return None
 
 
@@ -185,47 +216,84 @@ def _valid_date(year: int, month: int, day: int) -> str | None:
         return None
 
 
-def extract_date_and_time(text: str) -> tuple[str | None, str | None]:
+def extract_date_and_time(
+    text: str, trace: list[str] | None = None
+) -> tuple[str | None, str | None]:
     """Extract purchase date (YYYY-MM-DD) and time (HH:MM) from OCR text."""
     found_date: str | None = None
     found_time: str | None = None
+    date_src: str | None = None
+    time_src: str | None = None
 
     for line in text.splitlines():
         line_date: str | None = None
+        matched_token: str | None = None
 
         m_iso = _DATE_ISO.search(line)
         if m_iso:
             line_date = _valid_date(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3)))
+            if line_date:
+                matched_token = m_iso.group(0)
 
         if not line_date:
-            m_dot = _DATE_DMY_DOT.search(line)
-            if m_dot:
-                line_date = _valid_date(int(m_dot.group(3)), int(m_dot.group(2)), int(m_dot.group(1)))
+            for m_dmy in _DATE_DMY.finditer(line):
+                sep1, sep2 = m_dmy.group(2), m_dmy.group(4)
+                # Require at least one standard date separator (avoid matching e.g. "1,2,3")
+                if sep1 == "," and sep2 == ",":
+                    continue
+                cand = _valid_date(int(m_dmy.group(5)), int(m_dmy.group(3)), int(m_dmy.group(1)))
+                if cand:
+                    line_date = cand
+                    matched_token = m_dmy.group(0)
+                    break
 
         if not line_date:
-            m_slash = _DATE_DMY_SLASH.search(line)
-            if m_slash:
-                line_date = _valid_date(int(m_slash.group(3)), int(m_slash.group(2)), int(m_slash.group(1)))
+            m_txt = _DATE_TEXT_MONTH.search(line)
+            if m_txt:
+                month = _MONTH_MAP.get(m_txt.group(2).lower())
+                if month:
+                    cand = _valid_date(int(m_txt.group(3)), month, int(m_txt.group(1)))
+                    if cand:
+                        line_date = cand
+                        matched_token = m_txt.group(0)
 
         if line_date and not found_date:
             found_date = line_date
+            date_src = f"{matched_token!r} on line {line.strip()!r}"
             m_time = _TIME_RE.search(line)
             if m_time:
                 found_time = f"{int(m_time.group(1)):02d}:{m_time.group(2)}"
+                time_src = f"{m_time.group(0)!r} on date line"
 
     if not found_time:
         m_time = _TIME_RE.search(text)
         if m_time:
             found_time = f"{int(m_time.group(1)):02d}:{m_time.group(2)}"
+            time_src = f"{m_time.group(0)!r}"
+
+    if trace is not None:
+        trace.append(
+            f"date={found_date} (matched {date_src})"
+            if found_date
+            else "date=None (no valid date pattern matched)"
+        )
+        trace.append(
+            f"time={found_time} (matched {time_src})"
+            if found_time
+            else "time=None (no HH:MM pattern matched)"
+        )
 
     return found_date, found_time
 
 
-def extract_store_name(text: str) -> str | None:
+def extract_store_name(text: str, trace: list[str] | None = None) -> str | None:
     """Detect known store name or clean header line from OCR text."""
     heading = text[:800]
     for name, pattern in _KNOWN_STORES:
-        if pattern.search(heading):
+        m = pattern.search(heading)
+        if m:
+            if trace is not None:
+                trace.append(f"store_name={name!r} (known store match: {m.group(0)!r})")
             return name
 
     # Fallback: check the first 3 non-empty lines for a clean merchant title
@@ -239,46 +307,75 @@ def extract_store_name(text: str) -> str | None:
             continue
         if _GENERIC_HEADER.search(line):
             continue
+        if trace is not None:
+            trace.append(f"store_name={line!r} (header line fallback)")
         return line
 
+    if trace is not None:
+        trace.append("store_name=None (no known store or clean header line)")
     return None
 
 
-def extract_payment_info(text: str) -> tuple[str | None, str | None]:
+def extract_payment_info(
+    text: str, trace: list[str] | None = None
+) -> tuple[str | None, str | None]:
     """Extract payment_method ('card' | 'cash' | None) and card_last_four."""
     last_four: str | None = None
+    last4_match: str | None = None
     for pat in _CARD_LAST4_PATTERNS:
         m = pat.search(text)
         if m:
             last_four = m.group(1)
+            last4_match = m.group(0)
             break
 
-    has_card = bool(last_four or _CARD_KEYWORDS.search(text))
-    has_cash = bool(_CASH_KEYWORDS.search(text))
+    card_m = _CARD_KEYWORDS.search(text)
+    cash_m = _CASH_KEYWORDS.search(text)
 
-    if has_card and not has_cash:
-        return "card", last_four
-    if has_cash and not has_card:
-        return "cash", None
-    if has_card:
-        return "card", last_four
-    return None, None
+    method: str | None = None
+    if last_four:
+        method = "card"
+    elif cash_m:
+        # Prefer explicit cash match (e.g. "Bar 50.00", "Rückgeld") over incidental card words
+        # in footers (e.g. "Wir akzeptieren VISA/Mastercard") when no card digits were printed.
+        method = "cash"
+    elif card_m:
+        method = "card"
+
+    if trace is not None:
+        cash_str = cash_m.group(0) if cash_m else None
+        card_str = card_m.group(0) if card_m else None
+        trace.append(
+            f"payment_method={method!r}, card_last_four={last_four!r} "
+            f"(cash_match={cash_str!r}, card_match={card_str!r}, last4_match={last4_match!r})"
+        )
+
+    return method, last_four
 
 
-def parse_receipt_text(text: str) -> dict[str, Any]:
+def parse_receipt_text(text: str, log_trace: bool = False) -> dict[str, Any]:
     """Deterministically parse core fields from OCR receipt text."""
     if not text or not text.strip():
         return {}
 
-    date_str, time_str = extract_date_and_time(text)
-    payment_method, card_last_four = extract_payment_info(text)
+    trace: list[str] | None = [] if log_trace else None
+    amount = extract_amount(text, trace=trace)
+    date_str, time_str = extract_date_and_time(text, trace=trace)
+    store_name = extract_store_name(text, trace=trace)
+    payment_method, card_last_four = extract_payment_info(text, trace=trace)
     tx_type = "transfer" if _ATM_KEYWORDS.search(text) else None
 
+    if trace is not None:
+        if tx_type:
+            trace.append(f"transaction_type={tx_type!r}")
+        for entry in trace:
+            print(f"[RegexParser] {entry}")
+
     return {
-        "amount": extract_amount(text),
+        "amount": amount,
         "date": date_str,
         "time": time_str,
-        "store_name": extract_store_name(text),
+        "store_name": store_name,
         "payment_method": payment_method,
         "card_last_four": card_last_four,
         "transaction_type": tx_type,
@@ -294,7 +391,7 @@ def backfill_receipt_from_ocr(
     Fill missing or default fields on a ReceiptModel using deterministic OCR parsing.
     Never overwrites valid non-default values already extracted by the LLM.
     """
-    parsed = parse_receipt_text(ocr_text)
+    parsed = parse_receipt_text(ocr_text, log_trace=True)
     if not parsed:
         return receipt
 

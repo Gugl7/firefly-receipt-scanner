@@ -72,6 +72,28 @@ def test_parse_cash_and_multiline_total():
     print("Cash & multiline total parsing tests passed!")
 
 
+def test_inline_bar_and_tolerant_dates():
+    print("Testing inline 'Bar 50.00' (even with card footer) and OCR-garbled dates...")
+    ocr_text = """
+    BILLA
+    Wurstsemmel 2,50
+    SUMME EUR 2,50
+    Gegeben Bar 50.00
+    Wir akzeptieren VISA und Mastercard
+    29-12-2026 14:23
+    """
+    parsed = parse_receipt_text(ocr_text, log_trace=True)
+    assert parsed["payment_method"] == "cash", f"Expected cash, got {parsed}"
+    assert parsed["date"] == "2026-12-29", f"Expected 2026-12-29, got {parsed}"
+    assert parsed["time"] == "14:23", f"Expected 14:23, got {parsed}"
+
+    # Also test comma typo in date and German month name
+    assert parse_receipt_text("Datum: 29.12,2026")["date"] == "2026-12-29"
+    assert parse_receipt_text("29. Dez 2026")["date"] == "2026-12-29"
+    assert parse_receipt_text("Zahlung: Bar 50.00")["payment_method"] == "cash"
+    print("Inline Bar and tolerant date tests passed!")
+
+
 def test_backfill_when_llm_returns_empty_defaults():
     print("Testing backfill_receipt_from_ocr when LLM returns empty defaults...")
     ocr_text = """
@@ -211,6 +233,7 @@ def test_ocr_skip_llm_regex_only():
 if __name__ == "__main__":
     test_parse_austrian_receipt()
     test_parse_cash_and_multiline_total()
+    test_inline_bar_and_tolerant_dates()
     test_backfill_when_llm_returns_empty_defaults()
     test_clean_schema_enforces_required_fields()
     test_single_receipt_ocr_prompt_and_backfill_integration()
