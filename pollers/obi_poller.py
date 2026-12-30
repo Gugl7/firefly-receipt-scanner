@@ -1,28 +1,30 @@
 """
-OBI Austria (heyOBI) store receipt poller.
+OBI Austria (heyOBI) store receipt poller (pure HTTP, no Chromium required).
 
-Uses a saved Playwright browser session (`obi_state.json`) on
-`https://www.obi.at/heyobi/customer-center/orders/store` to fetch
-`/api/heyobi/v1/bffs/receipts/purchases` and stage structured `.json`
-receipts into `<queue_dir>/obi/`.
+Reads cookies from a saved session file (`obi_state.json`) and queries
+`https://www.obi.at/api/heyobi/v1/bffs/receipts/purchases` directly via httpx,
+staging structured `.json` receipts into `<queue_dir>/obi/`.
 """
 
 from datetime import date
 import os
 from typing import Any
 
+import httpx
+
 from .common import (
     AuthExpiredError,
     PollerDB,
     is_before_since,
+    load_session_cookies,
     parse_date_time,
     parse_price,
     sha256_short,
     stage_json,
+    update_session_cookies,
 )
 
-OBI_STORE_URL = "https://www.obi.at/heyobi/customer-center/orders/store"
-OBI_API_PATH = "/api/heyobi/v1/bffs/receipts/purchases"
+OBI_API_URL = "https://www.obi.at/api/heyobi/v1/bffs/receipts/purchases"
 OBI_MEDIA_TYPE = "application/vnd.obi.bff.receipts.purchases.v1+json"
 
 
@@ -81,65 +83,47 @@ def poll_obi(
     since: date | None = None,
 ) -> int:
     if not os.path.isfile(session_path):
-        print(f"[obi] Session file not found ({session_path}); skipping. Run login_helper.py obi first.")
+        print(f"[obi] Session file not found ({session_path}); skipping. Upload obi_state.json in Connections tab.")
         return 0
 
-    from playwright.sync_api import sync_playwright
+    cookies = load_session_cookies(session_path, "obi.at")
+    if not cookies:
+        raise AuthExpiredError("OBI session file has no obi.at cookies; sign in again.")
+
+    headers = {
+        "Accept": OBI_MEDIA_TYPE,
+        "Content-Type": OBI_MEDIA_TYPE,
+        "X-Obi-Locale": "de-AT",
+        "Referer": "https://www.obi.at/heyobi/customer-center/orders/store",
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    }
 
     queued = 0
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        context = browser.new_context(storage_state=session_path)
-        page = context.new_page()
-        try:
-            page.goto(OBI_STORE_URL, wait_until="domcontentloaded", timeout=45_000)
-            page.wait_for_timeout(1500)
+    with httpx.Client(cookies=cookies, timeout=30.0, follow_redirects=False) as client:
+        resp = client.get(OBI_API_URL, headers=headers)
+        if resp.status_code in (401, 403, 302, 303):
+            raise AuthExpiredError(f"OBI session expired (HTTP {resp.status_code}); sign in again.")
+        resp.raise_for_status()
+        data = resp.json()
+        update_session_cookies(session_path, ".obi.at", dict(resp.cookies))
 
-            if "/heyobi/customer-center/orders/store" not in page.url:
-                raise AuthExpiredError("OBI session expired; run login_helper.py obi to sign in again.")
+    purchases: list[dict[str, Any]] = []
+    for grp in data.get("purchaseGroups") or []:
+        purchases.extend(grp.get("purchases") or [])
 
-            data = page.evaluate(
-                """async ({apiPath, mediaType}) => {
-                    const r = await fetch(apiPath, {
-                        credentials: 'same-origin',
-                        headers: {
-                            'Accept': mediaType,
-                            'Content-Type': mediaType,
-                            'X-Obi-Locale': 'de-AT'
-                        }
-                    });
-                    if (r.status === 401 || r.status === 403) return {__auth_error: true};
-                    if (!r.ok) return {__error: r.status};
-                    return await r.json();
-                }""",
-                {"apiPath": OBI_API_PATH, "mediaType": OBI_MEDIA_TYPE},
-            )
-            if not isinstance(data, dict) or data.get("__auth_error"):
-                raise AuthExpiredError("OBI returned unauthorized; sign in again.")
-            if data.get("__error"):
-                raise RuntimeError(f"OBI purchases API failed: {data}")
+    seen_counts: dict[str, int] = {}
+    for purchase in purchases:
+        ref, payload = build_obi_receipt_payload(purchase)
+        if is_before_since(payload["date"], since):
+            continue
+        seen_counts[ref] = seen_counts.get(ref, 0) + 1
+        key = sha256_short(f"obi|{ref}|{seen_counts[ref]}")
+        if db.is_seen("obi", key):
+            continue
 
-            purchases: list[dict[str, Any]] = []
-            for grp in data.get("purchaseGroups") or []:
-                purchases.extend(grp.get("purchases") or [])
-
-            seen_counts: dict[str, int] = {}
-            for purchase in purchases:
-                ref, payload = build_obi_receipt_payload(purchase)
-                if is_before_since(payload["date"], since):
-                    continue
-                seen_counts[ref] = seen_counts.get(ref, 0) + 1
-                key = sha256_short(f"obi|{ref}|{seen_counts[ref]}")
-                if db.is_seen("obi", key):
-                    continue
-
-                fname = f"{payload['date']}_obi_{key}.json"
-                stage_json(queue_dir, "obi", fname, payload)
-                db.mark_seen("obi", key, fname)
-                queued += 1
-
-            context.storage_state(path=session_path)
-        finally:
-            browser.close()
+        fname = f"{payload['date']}_obi_{key}.json"
+        stage_json(queue_dir, "obi", fname, payload)
+        db.mark_seen("obi", key, fname)
+        queued += 1
 
     return queued

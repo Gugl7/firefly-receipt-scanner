@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Unified Receipt Poller Runner.
+Unified Receipt Poller Runner (lightweight, pure HTTP — no Chromium required!).
 
 Runs enabled integrations (`lidl`, `dm`, `action`, `obi`, `revolut`, `joe`) on a
 schedule and stages receipts into QUEUE_DIR/<source>/ for firefly-receipt-scanner.
@@ -8,18 +8,32 @@ schedule and stages receipts into QUEUE_DIR/<source>/ for firefly-receipt-scanne
 
 import argparse
 from datetime import date, timedelta
+from html import unescape
 import json
 import os
-from pathlib import Path
+import re
 import sys
 import time
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from pollers.action_poller import poll_action
-from pollers.common import AuthExpiredError, PollerDB
+from pollers.common import (
+    AuthExpiredError,
+    PollerDB,
+    is_before_since,
+    parse_date_time,
+    parse_price,
+    sha256_short,
+    stage_json,
+)
 from pollers.dm_poller import poll_dm
-from pollers.lidl_poller import EXIT_AUTH_EXPIRED, EXIT_OK, PollerConfig as LidlConfig, run_poller as run_lidl_poller
+from pollers.lidl_poller import (
+    LidlAuthError,
+    LidlPlusAdapter,
+    extract_html_printed_receipt,
+    extract_occurred_at,
+)
 from pollers.obi_poller import poll_obi
 from pollers.revolut_poller import poll_revolut
 
@@ -47,7 +61,15 @@ def _read_json_file(path: str) -> dict:
         return {}
 
 
-def _poll_lidl(queue_dir: str, db_dir: str, sessions_dir: str) -> int:
+def _html_to_plain_text(html_str: str) -> str:
+    text = re.sub(r"(?i)<br\s*/?>|</(?:p|div|tr|li|h[1-6])>", "\n", html_str)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = unescape(text)
+    lines = [" ".join(ln.split()) for ln in text.splitlines()]
+    return "\n".join(ln for ln in lines if ln).strip()
+
+
+def _poll_lidl(db: PollerDB, queue_dir: str, sessions_dir: str, since: date | None = None) -> int:
     token_data = _read_json_file(os.path.join(sessions_dir, "lidl_token.json"))
     refresh_token = (
         str(token_data.get("refresh_token") or "").strip()
@@ -57,40 +79,71 @@ def _poll_lidl(queue_dir: str, db_dir: str, sessions_dir: str) -> int:
         print("[lidl] LIDL_REFRESH_TOKEN not set; skipping.")
         return 0
 
-    lidl_queue_dir = Path(queue_dir) / "lidl"
-    lidl_queue_dir.mkdir(parents=True, exist_ok=True)
-    lidl_db = Path(db_dir) / "lidl_queue.sqlite3"
-    before = len(list(lidl_queue_dir.glob("*")))
-
+    country = os.environ.get("LIDL_COUNTRY", "AT").strip().upper() or "AT"
+    language = os.environ.get("LIDL_LANGUAGE", "de").strip().lower() or "de"
     raw_max = os.environ.get("LIDL_MAX_RECEIPTS", "").strip()
-    max_receipts = int(raw_max) if raw_max.isdigit() and int(raw_max) > 0 else None
-    raw_fmt = os.environ.get("LIDL_OUTPUT_FORMAT", "pdf").strip().lower()
-    output_format = "png" if raw_fmt == "png" else "pdf"
+    max_receipts = int(raw_max) if raw_max.isdigit() and int(raw_max) > 0 else 25
 
-    cfg = LidlConfig(
-        refresh_token=refresh_token,
-        queue_db=lidl_db,
-        queue_dir=lidl_queue_dir,
-        output_format=output_format,
-        n8n_webhook_url=os.environ.get("N8N_WEBHOOK_URL", "").strip() or None,
-        country=os.environ.get("LIDL_COUNTRY", "AT").strip().upper() or "AT",
-        language=os.environ.get("LIDL_LANGUAGE", "de").strip().lower() or "de",
-        max_receipts=max_receipts,
-    )
-    code = run_lidl_poller(cfg)
-    if code == EXIT_AUTH_EXPIRED:
-        raise AuthExpiredError("Lidl refresh token expired; run pollers/lidl_login_helper.py to renew.")
-    if code != EXIT_OK:
-        raise RuntimeError(f"Lidl poller exited with status {code}")
+    client = LidlPlusAdapter(refresh_token=refresh_token, country=country, language=language)
+    try:
+        summaries = client.list_receipts()[:max_receipts]
+    except LidlAuthError as e:
+        raise AuthExpiredError(str(e)) from e
 
-    after = len(list(lidl_queue_dir.glob("*")))
-    return max(0, after - before)
+    queued = 0
+    for summary in summaries:
+        key = sha256_short(f"lidl_at|{summary.external_id}")
+        if db.is_seen("lidl", key):
+            continue
+
+        try:
+            detail = client.get_receipt_detail(summary.external_id)
+        except LidlAuthError as e:
+            raise AuthExpiredError(str(e)) from e
+
+        occurred_at = extract_occurred_at(summary, detail)
+        date_str, time_str = parse_date_time(occurred_at)
+        if is_before_since(date_str, since):
+            continue
+
+        html_receipt = extract_html_printed_receipt(detail) or ""
+        plain_text = _html_to_plain_text(html_receipt) if html_receipt else ""
+
+        amount = parse_price(detail.get("totalAmount") or summary.raw.get("totalAmount"))
+        if amount is None:
+            m_tot = re.search(r"(?i)(?:zu\s+zahlen|summe|gesamt)\s+(?:EUR\s*)?(\d+[.,]\d{2})", plain_text)
+            amount = parse_price(m_tot.group(1)) if m_tot else 0.0
+
+        m_pan = re.search(r"(?:\*{3,}|[xX]{3,})\s*(\d{4})\b", plain_text)
+        card_last_four = m_pan.group(1) if m_pan else ""
+        payment_method = "card" if (card_last_four or re.search(r"(?i)\b(?:karte|mastercard|visa|debit|maestro)\b", plain_text)) else (
+            "cash" if re.search(r"(?i)\b(?:bar|rückgeld|wechselgeld)\b", plain_text) else ""
+        )
+
+        payload = {
+            "date": date_str,
+            "time": time_str,
+            "amount": round(abs(amount or 0.0), 2),
+            "store_name": "Lidl",
+            "description": "Purchase at Lidl",
+            "category": "",
+            "budget": "",
+            "payment_method": payment_method,
+            "card_last_four": card_last_four,
+            "transaction_type": "withdrawal",
+            "ocr_text": plain_text,
+        }
+        fname = f"{date_str}_lidl_{key}.json"
+        stage_json(queue_dir, "lidl", fname, payload)
+        db.mark_seen("lidl", key, fname)
+        queued += 1
+
+    return queued
 
 
 def run_once(only_sources: list[str] | None = None) -> int:
     queue_dir = os.environ.get("QUEUE_DIR", "/data/queue")
     db_path = os.environ.get("QUEUE_DB", "/data/db/pollers.sqlite3")
-    db_dir = os.path.dirname(os.path.abspath(db_path))
     sessions_dir = os.environ.get("SESSIONS_DIR", "/data/sessions")
     lookback_days = int(os.environ.get("POLL_LOOKBACK_DAYS", "30"))
     since = date.today() - timedelta(days=lookback_days) if lookback_days > 0 else None
@@ -109,7 +162,7 @@ def run_once(only_sources: list[str] | None = None) -> int:
     for source in enabled:
         try:
             if source == "lidl":
-                n = _poll_lidl(queue_dir, db_dir, sessions_dir)
+                n = _poll_lidl(db, queue_dir, sessions_dir, since=since)
             elif source == "dm":
                 n = poll_dm(db, queue_dir, os.path.join(sessions_dir, "dm_state.json"), since=since)
             elif source == "action":

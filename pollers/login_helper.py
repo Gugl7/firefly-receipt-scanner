@@ -55,7 +55,26 @@ def main() -> None:
         if expected_fragment not in page.url:
             print(f"Warning: Current URL is {page.url} (expected '{expected_fragment}'). Saving session anyway.")
 
-        context.storage_state(path=out_path)
+        state = context.storage_state()
+        if args.source == "dm":
+            # Also capture bearer token from DmAuthenticationApi if available
+            try:
+                tok = page.evaluate(
+                    """async () => {
+                        if (window.DmAuthenticationApi && window.DmAuthenticationApi.getAccessToken) {
+                            return await window.DmAuthenticationApi.getAccessToken();
+                        }
+                        return null;
+                    }"""
+                )
+                if tok:
+                    state["dm_access_token"] = tok
+            except Exception:
+                pass
+
+        import json
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2)
         browser.close()
 
     print(f"Saved session to {out_path}")

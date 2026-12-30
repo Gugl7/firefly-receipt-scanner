@@ -154,3 +154,45 @@ def stage_json(queue_dir: str, source: str, filename: str, payload: dict[str, An
     """Atomically write a pre-parsed receipt JSON into <queue_dir>/<source>/<filename>."""
     encoded = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
     return stage_bytes(queue_dir, source, filename, encoded)
+
+
+def load_session_cookies(session_path: str, domain_suffix: str) -> dict[str, str]:
+    """Load cookies matching `domain_suffix` from a Playwright storage_state JSON file."""
+    with open(session_path, "r", encoding="utf-8") as f:
+        state = json.load(f)
+    cookies: dict[str, str] = {}
+    for c in state.get("cookies") or []:
+        dom = str(c.get("domain") or "").lstrip(".").lower()
+        name = str(c.get("name") or "")
+        value = str(c.get("value") or "")
+        if name and (dom == domain_suffix or dom.endswith("." + domain_suffix)):
+            cookies[name] = value
+    return cookies
+
+
+def load_session_state(session_path: str) -> dict[str, Any]:
+    with open(session_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    return data if isinstance(data, dict) else {}
+
+
+def update_session_cookies(session_path: str, domain: str, new_cookies: dict[str, str]) -> None:
+    """Merge refreshed HTTP cookies back into the Playwright storage_state JSON."""
+    if not new_cookies or not os.path.isfile(session_path):
+        return
+    try:
+        state = load_session_state(session_path)
+        existing = state.get("cookies") or []
+        by_name = {str(c.get("name")): c for c in existing if isinstance(c, dict) and c.get("name")}
+        for k, v in new_cookies.items():
+            if k in by_name:
+                by_name[k]["value"] = v
+            else:
+                existing.append({"name": k, "value": v, "domain": domain, "path": "/"})
+        state["cookies"] = existing
+        tmp = session_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2)
+        os.replace(tmp, session_path)
+    except Exception:
+        pass
