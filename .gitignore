@@ -185,7 +185,7 @@ cython_debug/
 .pypirc
 
 # Lidl poller runtime data & staged receipts
-lidl-poller/data/
-lidl-poller/queue/
 queue/
-lidl-poller/.env
+pollers/.env
+pollers/data/
+pollers/sessions/

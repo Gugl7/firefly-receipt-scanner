@@ -38,6 +38,7 @@
     <button type="button" class="tab-btn active" id="tab-files" onclick="setMode('files')">📁 Upload Files</button>
     <button type="button" class="tab-btn" id="tab-csv" onclick="setMode('csv')">📊 Import CSV</button>
     <button type="button" class="tab-btn" id="tab-text" onclick="setMode('text')">📝 Paste Text</button>
+    <button type="button" class="tab-btn" id="tab-connections" onclick="setMode('connections')">🔌 Connections</button>
 </div>
 
 <form id="receipt-form" action="/extract" method="post" enctype="multipart/form-data" onsubmit="showLoading()">
@@ -118,6 +119,129 @@
     </div>
 </form>
 
+<!-- Connections Tab (outside #receipt-form so each source has its own action form) -->
+<div id="section-connections" style="display: none;">
+    {% if error_message %}
+    <div style="background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.4); border-radius: 8px; padding: 12px 14px; margin-bottom: 14px; color: #b91c1c;">
+        ⚠️ {{ error_message }}
+    </div>
+    {% endif %}
+
+    {% for conn in connections or [] %}
+    <div style="border: 1px solid rgba(148, 163, 184, 0.35); border-radius: 10px; padding: 14px 16px; margin-bottom: 14px;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap;">
+            <div>
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                    <strong>{{ conn.title }}</strong>
+                    {% if conn.connected %}
+                    <span style="background: rgba(34, 197, 94, 0.15); color: #15803d; padding: 2px 8px; border-radius: 999px; font-size: 0.78em; font-weight: 600;">Connected</span>
+                    {% else %}
+                    <span style="background: rgba(148, 163, 184, 0.2); padding: 2px 8px; border-radius: 999px; font-size: 0.78em;">Not connected</span>
+                    {% endif %}
+                    {% if conn.queued_count > 0 %}
+                    <form action="/queue/review" method="post" onsubmit="showLoading()" style="margin: 0; display: inline;">
+                        <input type="hidden" name="source" value="{{ conn.id }}">
+                        <button type="submit" style="background: rgba(59, 130, 246, 0.15); color: #1d4ed8; border: none; border-radius: 999px; padding: 2px 9px; font-size: 0.78em; cursor: pointer; font-weight: 600;">Review {{ conn.queued_count }} queued</button>
+                    </form>
+                    {% endif %}
+                </div>
+                <div style="font-size: 0.88em; opacity: 0.8; margin-top: 3px;">{{ conn.subtitle }}</div>
+                <div style="font-size: 0.82em; opacity: 0.7; margin-top: 2px;">{{ conn.detail }}</div>
+            </div>
+
+            {% if conn.connected and conn.auth_type != 'drop_folder' %}
+            <form action="/connections/{{ conn.id }}/disconnect" method="post" style="margin: 0;">
+                <button type="submit" style="background: transparent; border: 1px solid rgba(239, 68, 68, 0.45); color: #b91c1c; border-radius: 6px; padding: 5px 10px; font-size: 0.82em; cursor: pointer;">Disconnect</button>
+            </form>
+            {% endif %}
+        </div>
+
+        <div style="margin-top: 12px;">
+            {% if conn.auth_type == 'lidl_oauth' %}
+                <form action="/connections/lidl/start" method="post" style="margin: 0 0 8px 0;">
+                    <button type="submit" class="btn" style="padding: 7px 12px; margin: 0; font-size: 0.9em;">
+                        {% if conn.connected %}Reconnect Lidl Plus{% else %}Start Lidl Plus Sign-In{% endif %}
+                    </button>
+                </form>
+                {% if conn.pending_auth_url %}
+                <div style="background: rgba(59, 130, 246, 0.08); border-radius: 8px; padding: 10px; margin-top: 8px;">
+                    <div style="font-size: 0.86em; margin-bottom: 6px;">
+                        1. <a href="{{ conn.pending_auth_url }}" target="_blank" rel="noopener noreferrer"><strong>Open Lidl Plus sign-in page ↗</strong></a> (open DevTools Console to copy <code>com.lidlplus.app://callback?code=...</code> after 2FA).
+                    </div>
+                    <form action="/connections/lidl/finish" method="post" style="display: flex; gap: 8px; flex-wrap: wrap; margin: 0;">
+                        <input type="text" name="callback_url" placeholder="Paste com.lidlplus.app://callback?code=... here" required style="flex: 1; min-width: 220px; padding: 7px;">
+                        <button type="submit" class="btn" style="padding: 7px 12px; margin: 0;">Finish Sign-In</button>
+                    </form>
+                </div>
+                {% endif %}
+
+            {% elif conn.auth_type == 'browser_session' %}
+                <div style="font-size: 0.84em; opacity: 0.85; margin-bottom: 8px;">
+                    Run <code>{{ conn.helper_cmd }}</code> on your laptop to sign in at
+                    <a href="{{ conn.portal_url }}" target="_blank" rel="noopener noreferrer">{{ conn.portal_url }} ↗</a>,
+                    then upload the generated <code>{{ conn.id }}_state.json</code> below:
+                </div>
+                <form action="/connections/session/{{ conn.id }}" method="post" enctype="multipart/form-data" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0;">
+                    <input type="file" name="session_file" accept=".json,application/json" required style="font-size: 0.86em;">
+                    <button type="submit" class="btn" style="padding: 7px 12px; margin: 0; font-size: 0.88em;">Upload Session JSON</button>
+                </form>
+
+            {% elif conn.auth_type == 'enable_banking' %}
+                <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+                    <form action="/connections/revolut/cert" method="post" style="margin: 0;">
+                        <button type="submit" class="btn" style="padding: 7px 12px; margin: 0; font-size: 0.86em;">
+                            {% if conn.has_cert %}Regenerate / Verify Certificate{% else %}1. Generate Certificate{% endif %}
+                        </button>
+                    </form>
+                    {% if conn.has_cert %}
+                    <a href="/connections/revolut/cert.pem" class="btn" style="padding: 7px 12px; margin: 0; font-size: 0.86em; text-decoration: none; display: inline-block;">Download cert.pem</a>
+                    {% endif %}
+                </div>
+
+                {% if conn.has_cert %}
+                <form action="/connections/revolut/start" method="post" style="display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 8px 0;">
+                    <input type="text" name="app_id" value="{{ conn.pending.app_id or '' }}" placeholder="Enable Banking App ID (UUID)" required style="flex: 1; min-width: 210px; padding: 7px;">
+                    <input type="text" name="redirect_url" value="{{ conn.pending.redirect_url or 'https://localhost/callback' }}" placeholder="Registered Redirect URL" required style="flex: 1; min-width: 190px; padding: 7px;">
+                    <input type="text" name="country" value="AT" placeholder="Country" style="width: 60px; padding: 7px;">
+                    <button type="submit" class="btn" style="padding: 7px 12px; margin: 0; font-size: 0.86em;">2. Start Revolut Auth</button>
+                </form>
+                {% endif %}
+
+                {% if conn.pending and conn.pending.auth_url and not conn.pending.accounts %}
+                <div style="background: rgba(59, 130, 246, 0.08); border-radius: 8px; padding: 10px; margin-top: 8px;">
+                    <div style="font-size: 0.86em; margin-bottom: 6px;">
+                        3. <a href="{{ conn.pending.auth_url }}" target="_blank" rel="noopener noreferrer"><strong>Approve Revolut access in browser ↗</strong></a>, then paste the final redirect URL (containing <code>?code=...</code>):
+                    </div>
+                    <form action="/connections/revolut/finish" method="post" style="display: flex; gap: 8px; flex-wrap: wrap; margin: 0;">
+                        <input type="text" name="callback_url" placeholder="https://localhost/callback?code=...&state=..." required style="flex: 1; min-width: 220px; padding: 7px;">
+                        <button type="submit" class="btn" style="padding: 7px 12px; margin: 0;">Finish Auth</button>
+                    </form>
+                </div>
+                {% endif %}
+
+                {% if conn.pending and conn.pending.accounts %}
+                <div style="background: rgba(34, 197, 94, 0.08); border-radius: 8px; padding: 10px; margin-top: 8px;">
+                    <div style="font-size: 0.86em; margin-bottom: 6px;"><strong>Select your EUR account:</strong></div>
+                    {% for acc in conn.pending.accounts %}
+                    <form action="/connections/revolut/select" method="post" style="margin: 4px 0;">
+                        <input type="hidden" name="account_uid" value="{{ acc.uid }}">
+                        <input type="hidden" name="account_name" value="Revolut">
+                        <button type="submit" class="btn" style="padding: 6px 12px; margin: 0; font-size: 0.86em;">Use {{ acc.label }}</button>
+                    </form>
+                    {% endfor %}
+                </div>
+                {% endif %}
+
+            {% elif conn.auth_type == 'drop_folder' %}
+                <div style="font-size: 0.84em; opacity: 0.85;">
+                    Save or sync exported jö digital receipts (PDF/images) into <code>./queue/joe/</code> (e.g. via Syncthing or Nextcloud) and they will appear automatically in the queue banner above.
+                </div>
+            {% endif %}
+        </div>
+    </div>
+    {% endfor %}
+</div>
+
 <div id="loading" class="loading">
     <p id="loading-text">Processing receipt... This may take a minute. Please don't close this page.</p>
     <p>If this takes too long, you can try again with a smaller or clearer image.</p>
@@ -139,9 +263,12 @@
         const tabFiles = document.getElementById('tab-files');
         const tabCsv = document.getElementById('tab-csv');
         const tabText = document.getElementById('tab-text');
+        const tabConn = document.getElementById('tab-connections');
+        const receiptForm = document.getElementById('receipt-form');
         const secFiles = document.getElementById('section-files');
         const secCsv = document.getElementById('section-csv');
         const secText = document.getElementById('section-text');
+        const secConn = document.getElementById('section-connections');
         const filesInput = document.getElementById('files');
         const csvInput = document.getElementById('csv_file');
         const textInput = document.getElementById('receipt_text');
@@ -150,18 +277,25 @@
         tabFiles.classList.remove('active');
         if (tabCsv) tabCsv.classList.remove('active');
         tabText.classList.remove('active');
+        if (tabConn) tabConn.classList.remove('active');
 
         // Hide all sections
         secFiles.style.display = 'none';
         if (secCsv) secCsv.style.display = 'none';
         secText.style.display = 'none';
+        if (secConn) secConn.style.display = 'none';
+        if (receiptForm) receiptForm.style.display = 'block';
 
         // Clear requirements
         filesInput.required = false;
         if (csvInput) csvInput.required = false;
         textInput.required = false;
 
-        if (mode === 'files') {
+        if (mode === 'connections') {
+            if (tabConn) tabConn.classList.add('active');
+            if (receiptForm) receiptForm.style.display = 'none';
+            if (secConn) secConn.style.display = 'block';
+        } else if (mode === 'files') {
             tabFiles.classList.add('active');
             secFiles.style.display = 'block';
             filesInput.required = true;
@@ -185,6 +319,10 @@
             if (badge) badge.style.display = 'none';
         }
     }
+
+    document.addEventListener('DOMContentLoaded', function() {
+        setMode("{{ active_tab or 'files' }}");
+    });
 
     function updateFileCount(input) {
         const badge = document.getElementById('file-count-badge');

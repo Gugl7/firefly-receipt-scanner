@@ -1,0 +1,156 @@
+"""Shared SQLite deduplication, atomic staging, and parsing helpers for receipt pollers."""
+
+from datetime import date, datetime, timezone
+import hashlib
+import json
+import os
+import re
+import sqlite3
+from typing import Any
+
+
+class AuthExpiredError(RuntimeError):
+    """Raised when a poller's browser session or API consent has expired."""
+
+
+class PollerDB:
+    """SQLite deduplication store shared across all pollers."""
+
+    def __init__(self, db_path: str):
+        os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
+        self.db_path = db_path
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(self.db_path)
+
+    def _init_schema(self) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS queued_receipts (
+                    source TEXT NOT NULL,
+                    receipt_key TEXT NOT NULL,
+                    filename TEXT NOT NULL,
+                    queued_at TEXT NOT NULL,
+                    PRIMARY KEY (source, receipt_key)
+                )
+                """
+            )
+            conn.commit()
+
+    def is_seen(self, source: str, receipt_key: str) -> bool:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM queued_receipts WHERE source = ? AND receipt_key = ?",
+                (source, receipt_key),
+            ).fetchone()
+            return row is not None
+
+    def mark_seen(self, source: str, receipt_key: str, filename: str) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO queued_receipts (source, receipt_key, filename, queued_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (source, receipt_key, filename, now),
+            )
+            conn.commit()
+
+
+def sha256_short(text: str, length: int = 16) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:length]
+
+
+def parse_price(raw: Any) -> float | None:
+    """Parse European/standard price strings like '1.234,56 €' or '-12.90' into float."""
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    s = str(raw).strip()
+    if not s:
+        return None
+    negative = "-" in s or "−" in s
+    cleaned = re.sub(r"[^\d.,]", "", s)
+    if not cleaned:
+        return None
+    if "," in cleaned and "." in cleaned:
+        if cleaned.rfind(",") > cleaned.rfind("."):
+            cleaned = cleaned.replace(".", "").replace(",", ".")
+        else:
+            cleaned = cleaned.replace(",", "")
+    elif "," in cleaned:
+        cleaned = cleaned.replace(",", ".")
+    try:
+        val = float(cleaned)
+        return -abs(val) if negative else val
+    except ValueError:
+        return None
+
+
+def parse_date_time(raw: str | None) -> tuple[str, str]:
+    """Parse ISO or European datetime string into (YYYY-MM-DD, HH:MM)."""
+    if not raw or not str(raw).strip():
+        return datetime.now().strftime("%Y-%m-%d"), ""
+    s = str(raw).strip()
+
+    # ISO-8601 (with optional timezone Z / +01:00)
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        has_time = "T" in s or ":" in s
+        return dt.strftime("%Y-%m-%d"), (dt.strftime("%H:%M") if has_time else "")
+    except ValueError:
+        pass
+
+    for fmt, has_time in (
+        ("%d.%m.%Y %H:%M:%S", True),
+        ("%d.%m.%Y %H:%M", True),
+        ("%d.%m.%Y, %H:%M", True),
+        ("%d.%m.%Y", False),
+        ("%Y-%m-%d %H:%M:%S", True),
+        ("%Y-%m-%d %H:%M", True),
+        ("%Y-%m-%d", False),
+    ):
+        try:
+            dt = datetime.strptime(s, fmt)
+            return dt.strftime("%Y-%m-%d"), (dt.strftime("%H:%M") if has_time else "")
+        except ValueError:
+            continue
+
+    m_date = re.search(r"(\d{4})-(\d{2})-(\d{2})", s)
+    date_out = m_date.group(0) if m_date else datetime.now().strftime("%Y-%m-%d")
+    m_time = re.search(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", s)
+    time_out = f"{int(m_time.group(1)):02d}:{m_time.group(2)}" if m_time else ""
+    return date_out, time_out
+
+
+def is_before_since(date_str: str, since: date | None) -> bool:
+    if not since or not date_str:
+        return False
+    try:
+        return date.fromisoformat(date_str[:10]) < since
+    except ValueError:
+        return False
+
+
+def stage_bytes(queue_dir: str, source: str, filename: str, data: bytes) -> str:
+    """Atomically write raw bytes (e.g. PDF) into <queue_dir>/<source>/<filename>."""
+    target_dir = os.path.join(queue_dir, source)
+    os.makedirs(target_dir, exist_ok=True)
+    target_path = os.path.join(target_dir, filename)
+    tmp_path = os.path.join(target_dir, f".{filename}.tmp")
+    with open(tmp_path, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, target_path)
+    return target_path
+
+
+def stage_json(queue_dir: str, source: str, filename: str, payload: dict[str, Any]) -> str:
+    """Atomically write a pre-parsed receipt JSON into <queue_dir>/<source>/<filename>."""
+    encoded = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+    return stage_bytes(queue_dir, source, filename, encoded)

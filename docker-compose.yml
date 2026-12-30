@@ -9,23 +9,27 @@ services:
     environment:
       - HOME=/root
       - RECEIPT_QUEUE_DIR=/data/queue
+      - POLLERS_SESSIONS_DIR=/data/sessions
     volumes:
       - /root/.local/bin/agy:/usr/local/bin/agy:ro
       - /root/.gemini:/root/.gemini
       - ./queue:/data/queue
+      - ./pollers/sessions:/data/sessions
     restart: unless-stopped
 
-  lidl-poller:
+  receipt-pollers:
     build:
-      context: ./lidl-poller
+      context: ./pollers
       dockerfile: Dockerfile
     env_file:
-      - path: ./lidl-poller/.env
+      - path: ./pollers/.env
         required: false
     environment:
-      - QUEUE_DB=/data/db/lidl_queue.sqlite3
       - QUEUE_DIR=/data/queue
+      - QUEUE_DB=/data/db/pollers.sqlite3
+      - SESSIONS_DIR=/data/sessions
     volumes:
-      - ./lidl-poller/data:/data/db
-      - ./queue/lidl:/data/queue
+      - ./pollers/data:/data/db
+      - ./pollers/sessions:/data/sessions
+      - ./queue:/data/queue
     restart: unless-stopped

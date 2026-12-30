@@ -125,6 +125,12 @@ class Settings(BaseSettings):
                 "RECEIPT_QUEUE_DIR", "QUEUE_DIR", "INBOX_DIR"
             ),
         )
+        pollers_sessions_dir: str = Field(
+            default="/data/sessions",
+            validation_alias=AliasChoices(
+                "POLLERS_SESSIONS_DIR", "SESSIONS_DIR"
+            ),
+        )
 
         # LLM Request Timeout (seconds) - default 180s for local models & CPU inference
         llm_timeout: float = Field(
@@ -151,6 +157,7 @@ class Settings(BaseSettings):
         ocr_language: str = "eng+deu"
         ocr_skip_llm: bool = False
         receipt_queue_dir: str = "/data/queue"
+        pollers_sessions_dir: str = "/data/sessions"
         llm_timeout: float = 180.0
 
         class Config:
@@ -209,6 +216,8 @@ class Settings(BaseSettings):
                 "RECEIPT_QUEUE_DIR": "receipt_queue_dir",
                 "QUEUE_DIR": "receipt_queue_dir",
                 "INBOX_DIR": "receipt_queue_dir",
+                "POLLERS_SESSIONS_DIR": "pollers_sessions_dir",
+                "SESSIONS_DIR": "pollers_sessions_dir",
                 "LLM_TIMEOUT": "llm_timeout",
                 "ROUTER_TIMEOUT": "llm_timeout",
                 "TIMEOUT_SECONDS": "llm_timeout",

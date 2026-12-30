@@ -29,7 +29,7 @@ var/
 venv/
 ENV/
 env/
-lidl-poller/
+pollers/
 queue/
 tests/
 

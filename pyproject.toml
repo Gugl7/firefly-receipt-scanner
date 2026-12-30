@@ -14,4 +14,5 @@ dependencies = [
     "pypdfium2>=4.30.0",
     "pytesseract>=0.3.10",
     "rapidocr-onnxruntime>=1.4.0",
+    "PyJWT[crypto]>=2.9.0",
 ]

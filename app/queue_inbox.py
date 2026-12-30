@@ -11,8 +11,43 @@ import json
 import os
 from typing import Any
 
-SUPPORTED_QUEUE_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png", ".webp"}
+SUPPORTED_QUEUE_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png", ".webp", ".json"}
 QUEUE_SOURCES_FILENAME = "queue_sources.json"
+
+
+def load_queued_json_receipt(
+    raw_bytes: bytes,
+    categories: list[str],
+    budgets: list[str],
+) -> dict[str, Any]:
+    """Parse a pre-extracted JSON receipt from a poller into the review template shape."""
+    data = json.loads(raw_bytes.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("Queued JSON receipt must be a JSON object.")
+
+    return {
+        "date": str(data.get("date") or ""),
+        "time": str(data.get("time") or ""),
+        "amount": float(data.get("amount") or 0.0),
+        "store_name": str(data.get("store_name") or "Unknown Store"),
+        "description": str(data.get("description") or "Receipt"),
+        "category": str(data.get("category") or ""),
+        "budget": str(data.get("budget") or ""),
+        "payment_method": str(data.get("payment_method") or "").strip().lower(),
+        "card_last_four": str(data.get("card_last_four") or "").strip(),
+        "is_split_payment": bool(data.get("is_split_payment", False)),
+        "splits": data.get("splits") if isinstance(data.get("splits"), list) else [],
+        "available_categories": categories,
+        "available_budgets": budgets,
+        "image_base64": str(data.get("image_base64") or ""),
+        "original_file_base64": str(data.get("original_file_base64") or ""),
+        "original_filename": str(data.get("original_filename") or ""),
+        "is_pdf": False,
+        "ocr_text": str(data.get("ocr_text") or ""),
+        "transaction_type": str(data.get("transaction_type") or "withdrawal").strip().lower(),
+        "destination_account": str(data.get("destination_account") or "").strip(),
+        "source_account": str(data.get("source_account") or "").strip(),
+    }
 
 
 def _is_supported_receipt_file(filename: str) -> bool:

@@ -17,7 +17,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
@@ -27,6 +27,17 @@ from .account_matching import (
     match_account_for_receipt,
 )
 from .config import get_settings
+from .connections import (
+    disconnect_source,
+    ensure_enable_banking_cert,
+    finish_lidl_oauth,
+    finish_revolut_auth,
+    get_connections_status,
+    save_browser_session,
+    select_revolut_account,
+    start_lidl_oauth,
+    start_revolut_auth,
+)
 from .csv_processor import parse_csv_transactions
 from .firefly import (
     check_duplicate_transactions,
@@ -41,6 +52,7 @@ from .image_utils import (
 )
 from .queue_inbox import (
     list_queued_receipts,
+    load_queued_json_receipt,
     remove_queued_file_for_batch_item,
     save_batch_queue_sources,
     summarize_queue,
@@ -128,8 +140,36 @@ app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 
 
+def _render_upload_page(
+    request: Request,
+    asset_accounts: list[str] | None = None,
+    success_message: str | None = None,
+    error_message: str | None = None,
+    active_tab: str = "files",
+):
+    settings = get_settings()
+    if asset_accounts is None:
+        asset_accounts = get_firefly_asset_accounts() or ["Cash wallet"]
+    queue_dir = getattr(settings, "receipt_queue_dir", "")
+    sessions_dir = getattr(settings, "pollers_sessions_dir", "/data/sessions")
+    ctx: dict = {
+        "request": request,
+        "asset_accounts": asset_accounts,
+        "ocr_enabled": getattr(settings, "ocr_enabled", False),
+        "ocr_skip_llm": getattr(settings, "ocr_skip_llm", False),
+        "queue_summary": summarize_queue(queue_dir),
+        "connections": get_connections_status(sessions_dir, queue_dir),
+        "active_tab": active_tab,
+    }
+    if success_message:
+        ctx["success_message"] = success_message
+    if error_message:
+        ctx["error_message"] = error_message
+    return templates.TemplateResponse("upload.html", ctx)
+
+
 @app.get("/", response_class=HTMLResponse)
-async def root(request: Request, cancel_batch: str | None = None):
+async def root(request: Request, cancel_batch: str | None = None, tab: str = "files"):
     """Serve a simple HTML form for uploading receipts."""
     if cancel_batch:
         batch_dir = os.path.join(tempfile.gettempdir(), "receipt_scanner", cancel_batch)
@@ -144,17 +184,152 @@ async def root(request: Request, cancel_batch: str | None = None):
         asset_accounts = ["Cash wallet"]
         print("Using default asset account due to Firefly III connection issues")
 
+    active_tab = tab if tab in ("files", "csv", "text", "connections") else "files"
+    return _render_upload_page(request, asset_accounts=asset_accounts, active_tab=active_tab)
+
+
+@app.post("/connections/lidl/start", response_class=HTMLResponse)
+async def connections_lidl_start(request: Request):
     settings = get_settings()
-    queue_summary = summarize_queue(getattr(settings, "receipt_queue_dir", ""))
-    return templates.TemplateResponse(
-        "upload.html",
-        {
-            "request": request,
-            "asset_accounts": asset_accounts,
-            "ocr_enabled": getattr(settings, "ocr_enabled", False),
-            "ocr_skip_llm": getattr(settings, "ocr_skip_llm", False),
-            "queue_summary": queue_summary,
-        },
+    try:
+        start_lidl_oauth(getattr(settings, "pollers_sessions_dir", "/data/sessions"))
+        return _render_upload_page(
+            request,
+            success_message="Lidl Plus sign-in link ready. Open it below, sign in, and paste the callback URL.",
+            active_tab="connections",
+        )
+    except Exception as e:
+        return _render_upload_page(request, error_message=str(e), active_tab="connections")
+
+
+@app.post("/connections/lidl/finish", response_class=HTMLResponse)
+async def connections_lidl_finish(request: Request, callback_url: str = Form(default="")):
+    settings = get_settings()
+    try:
+        finish_lidl_oauth(getattr(settings, "pollers_sessions_dir", "/data/sessions"), callback_url)
+        return _render_upload_page(
+            request,
+            success_message="Lidl Plus Austria connected! New receipts will be polled automatically.",
+            active_tab="connections",
+        )
+    except Exception as e:
+        return _render_upload_page(request, error_message=str(e), active_tab="connections")
+
+
+@app.post("/connections/session/{source}", response_class=HTMLResponse)
+async def connections_upload_session(
+    request: Request,
+    source: str,
+    session_file: UploadFile = File(...),
+):
+    settings = get_settings()
+    try:
+        raw = await session_file.read()
+        save_browser_session(getattr(settings, "pollers_sessions_dir", "/data/sessions"), source, raw)
+        return _render_upload_page(
+            request,
+            success_message=f"Saved browser session for {source}. New receipts will be polled automatically.",
+            active_tab="connections",
+        )
+    except Exception as e:
+        return _render_upload_page(request, error_message=str(e), active_tab="connections")
+
+
+@app.post("/connections/revolut/cert", response_class=HTMLResponse)
+async def connections_revolut_cert(request: Request):
+    settings = get_settings()
+    try:
+        ensure_enable_banking_cert(getattr(settings, "pollers_sessions_dir", "/data/sessions"))
+        return _render_upload_page(
+            request,
+            success_message="Generated Enable Banking RSA certificate. Download it and upload to enablebanking.com.",
+            active_tab="connections",
+        )
+    except Exception as e:
+        return _render_upload_page(request, error_message=str(e), active_tab="connections")
+
+
+@app.get("/connections/revolut/cert.pem")
+async def connections_revolut_cert_download():
+    settings = get_settings()
+    _, cert_pem = ensure_enable_banking_cert(getattr(settings, "pollers_sessions_dir", "/data/sessions"))
+    return PlainTextResponse(
+        content=cert_pem,
+        media_type="application/x-pem-file",
+        headers={"Content-Disposition": 'attachment; filename="enable_banking_cert.pem"'},
+    )
+
+
+@app.post("/connections/revolut/start", response_class=HTMLResponse)
+async def connections_revolut_start(
+    request: Request,
+    app_id: str = Form(default=""),
+    redirect_url: str = Form(default="https://localhost/callback"),
+    bank_name: str = Form(default="Revolut"),
+    country: str = Form(default="AT"),
+):
+    settings = get_settings()
+    try:
+        start_revolut_auth(
+            getattr(settings, "pollers_sessions_dir", "/data/sessions"),
+            app_id=app_id,
+            redirect_url=redirect_url,
+            bank_name=bank_name,
+            country=country,
+        )
+        return _render_upload_page(
+            request,
+            success_message="Revolut consent link ready. Open it below, approve access, and paste the final redirect URL.",
+            active_tab="connections",
+        )
+    except Exception as e:
+        return _render_upload_page(request, error_message=str(e), active_tab="connections")
+
+
+@app.post("/connections/revolut/finish", response_class=HTMLResponse)
+async def connections_revolut_finish(request: Request, callback_url: str = Form(default="")):
+    settings = get_settings()
+    try:
+        res = finish_revolut_auth(getattr(settings, "pollers_sessions_dir", "/data/sessions"), callback_url)
+        if res.get("account_uid"):
+            msg = "Revolut connected! Booked EUR transactions will be polled automatically."
+        else:
+            msg = "Revolut authorized! Select your EUR account below to finish."
+        return _render_upload_page(request, success_message=msg, active_tab="connections")
+    except Exception as e:
+        return _render_upload_page(request, error_message=str(e), active_tab="connections")
+
+
+@app.post("/connections/revolut/select", response_class=HTMLResponse)
+async def connections_revolut_select(
+    request: Request,
+    account_uid: str = Form(default=""),
+    account_name: str = Form(default="Revolut"),
+):
+    settings = get_settings()
+    try:
+        select_revolut_account(
+            getattr(settings, "pollers_sessions_dir", "/data/sessions"),
+            account_uid=account_uid,
+            account_name=account_name,
+        )
+        return _render_upload_page(
+            request,
+            success_message=f"Connected Revolut account ({account_name})!",
+            active_tab="connections",
+        )
+    except Exception as e:
+        return _render_upload_page(request, error_message=str(e), active_tab="connections")
+
+
+@app.post("/connections/{source}/disconnect", response_class=HTMLResponse)
+async def connections_disconnect(request: Request, source: str):
+    settings = get_settings()
+    disconnect_source(getattr(settings, "pollers_sessions_dir", "/data/sessions"), source)
+    return _render_upload_page(
+        request,
+        success_message=f"Disconnected {source}.",
+        active_tab="connections",
     )
 
 
@@ -193,7 +368,11 @@ async def review_queued_receipts(
         queue_mapping: dict[str, str] = {}
         first_bytes: bytes | None = None
         first_filename: str | None = None
+        first_json_data: dict | None = None
         staged_count = 0
+
+        categories = get_firefly_categories() or ["Groceries", "Dining", "Shopping", "Other"]
+        budgets = get_firefly_budgets() or ["Monthly", "Weekly", "Other"]
 
         for item in queued:
             try:
@@ -206,18 +385,30 @@ async def review_queued_receipts(
                 continue
 
             idx = staged_count
-            with open(os.path.join(batch_dir, f"{idx}.dat"), "wb") as f_out:
-                f_out.write(content)
-            with open(os.path.join(batch_dir, f"{idx}.name"), "w", encoding="utf-8") as f_name:
-                f_name.write(item["filename"])
-            queue_mapping[str(idx)] = item["path"]
+            is_json_item = item["filename"].lower().endswith(".json")
+            if is_json_item:
+                try:
+                    parsed_json = load_queued_json_receipt(content, categories, budgets)
+                except Exception as e:
+                    print(f"Warning: Invalid queued JSON receipt {item['path']}: {e}")
+                    continue
+                with open(os.path.join(batch_dir, f"{idx}.json"), "w", encoding="utf-8") as f_j:
+                    json.dump(parsed_json, f_j)
+                if idx == 0:
+                    first_json_data = parsed_json
+            else:
+                with open(os.path.join(batch_dir, f"{idx}.dat"), "wb") as f_out:
+                    f_out.write(content)
+                with open(os.path.join(batch_dir, f"{idx}.name"), "w", encoding="utf-8") as f_name:
+                    f_name.write(item["filename"])
+                if idx == 0:
+                    first_bytes = content
+                    first_filename = item["filename"]
 
-            if idx == 0:
-                first_bytes = content
-                first_filename = item["filename"]
+            queue_mapping[str(idx)] = item["path"]
             staged_count += 1
 
-        if staged_count == 0 or first_bytes is None:
+        if staged_count == 0 or (first_bytes is None and first_json_data is None):
             shutil.rmtree(batch_dir, ignore_errors=True)
             return templates.TemplateResponse(
                 "upload.html",
@@ -236,12 +427,17 @@ async def review_queued_receipts(
             f"Loaded {staged_count} queued receipt(s) (source={source or 'all'}) into batch {batch_id}."
         )
 
-        extracted_data = await extract_receipt_data(
-            first_bytes,
-            filename=first_filename or "receipt_1.pdf",
-        )
+        if first_json_data is not None:
+            extracted_data = first_json_data
+        else:
+            extracted_data = await extract_receipt_data(
+                first_bytes,
+                filename=first_filename or "receipt_1.pdf",
+            )
         extracted_data = enrich_extracted_data_accounts(
-            extracted_data, asset_accounts, chosen_account
+            extracted_data,
+            asset_accounts,
+            extracted_data.get("source_account") or chosen_account,
         )
         duplicates = check_duplicate_transactions(
             extracted_data.get("date", ""),
@@ -958,17 +1154,9 @@ async def create_transaction(
 
                 shutil.rmtree(batch_dir, ignore_errors=True)
 
-            settings = get_settings()
-            return templates.TemplateResponse(
-                "upload.html",
-                {
-                    "request": request,
-                    "asset_accounts": get_firefly_asset_accounts(),
-                    "ocr_enabled": getattr(settings, "ocr_enabled", False),
-                    "ocr_skip_llm": getattr(settings, "ocr_skip_llm", False),
-                    "queue_summary": summarize_queue(getattr(settings, "receipt_queue_dir", "")),
-                    "success_message": f"All {created_count} transactions created successfully!",
-                },
+            return _render_upload_page(
+                request,
+                success_message=f"All {created_count} transactions created successfully!",
             )
         else:
             print(f"Skipped receipt {current_index + 1} of {batch_total}")
@@ -1128,18 +1316,7 @@ async def create_transaction(
         else:
             success_msg = "Batch processing finished (no transactions were created)."
 
-        settings = get_settings()
-        return templates.TemplateResponse(
-            "upload.html",
-            {
-                "request": request,
-                "asset_accounts": get_firefly_asset_accounts(),
-                "ocr_enabled": getattr(settings, "ocr_enabled", False),
-                "ocr_skip_llm": getattr(settings, "ocr_skip_llm", False),
-                "queue_summary": summarize_queue(getattr(settings, "receipt_queue_dir", "")),
-                "success_message": success_msg,
-            },
-        )
+        return _render_upload_page(request, success_message=success_msg)
     except Exception as e:
         return templates.TemplateResponse(
             "error.html",

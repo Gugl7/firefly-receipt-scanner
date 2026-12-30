@@ -1,0 +1,159 @@
+import json
+import os
+import sys
+import tempfile
+from unittest.mock import MagicMock
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+for mod in ["httpx"]:
+    try:
+        __import__(mod)
+    except (ImportError, AttributeError):
+        if mod not in sys.modules:
+            sys.modules[mod] = MagicMock()
+
+from app.queue_inbox import load_queued_json_receipt, summarize_queue
+from pollers.action_poller import build_action_receipt_payload
+from pollers.common import PollerDB, stage_json
+from pollers.dm_poller import filter_dm_store_receipts
+from pollers.obi_poller import build_obi_receipt_payload
+from pollers.revolut_poller import build_revolut_transaction_payload
+
+
+def test_dm_store_filter():
+    print("Testing dm store receipt filter...")
+    page = {
+        "purchaseHistoryItems": [
+            {"id": "1", "purchaseType": "MARKET", "totalAmount": "12.65"},
+            {"id": "2", "purchaseType": "ONLINE", "totalAmount": "25.00"},
+        ]
+    }
+    store_only = filter_dm_store_receipts(page)
+    assert len(store_only) == 1 and store_only[0]["id"] == "1"
+    print("dm filter test passed!")
+
+
+def test_action_payload():
+    print("Testing Action GraphQL receipt payload builder...")
+    record = {
+        "id": "act-123",
+        "receiptNumber": "R-999",
+        "dateTimeFormat": "14.12.2026 16:45",
+        "store": {"name": "Wien Favoriten", "address": "Favoritenstr 1"},
+        "price": {"currency": "EUR", "total": "14,95"},
+        "products": [
+            {"quantity": "2", "description": "Kerze", "totalPriceFormat": "4,98 €"},
+            {"quantity": "1", "description": "Box", "totalPriceFormat": "9,97 €"},
+        ],
+    }
+    payload = build_action_receipt_payload(record)
+    assert payload["store_name"] == "Action"
+    assert payload["amount"] == 14.95
+    assert payload["date"] == "2026-12-14"
+    assert payload["time"] == "16:45"
+    assert payload["transaction_type"] == "withdrawal"
+    assert "2 × Kerze" in payload["ocr_text"]
+    print("Action payload test passed!")
+
+
+def test_obi_payload():
+    print("Testing OBI receipt payload builder...")
+    purchase = {
+        "purchaseDate": {"date": "2026-11-20T10:15:00+01:00"},
+        "storeName": "OBI Wien St. Marx",
+        "totalPrice": "42,50 €",
+        "details": {
+            "articleGroup": {
+                "articles": [
+                    {"title": "Schrauben Set", "count": "1", "totalPrice": "12,50 €", "isReturn": False},
+                    {"title": "Bohrer", "count": "2", "totalPrice": "30,00 €", "isReturn": False},
+                ],
+                "subtotalLists": [[{"title": "Summe", "price": "42,50 €"}]],
+            }
+        },
+    }
+    ref, payload = build_obi_receipt_payload(purchase)
+    assert "OBI Wien St. Marx" in ref
+    assert payload["store_name"] == "OBI"
+    assert payload["amount"] == 42.50
+    assert payload["date"] == "2026-11-20"
+    assert payload["time"] == "10:15"
+    assert "2 × Bohrer" in payload["ocr_text"]
+    print("OBI payload test passed!")
+
+
+def test_revolut_payload():
+    print("Testing Revolut Enable Banking transaction payload builder...")
+    # 1. Booked EUR purchase
+    tx_debit = {
+        "status": "BOOK",
+        "credit_debit_indicator": "DBIT",
+        "transaction_amount": {"amount": "19.80", "currency": "EUR"},
+        "booking_date": "2026-12-18",
+        "transaction_date": "2026-12-17",
+        "creditor": {"name": "BILLA AG"},
+        "remittance_information": ["Card payment BILLA"],
+        "entry_reference": "rev-ref-001",
+    }
+    res = build_revolut_transaction_payload(tx_debit, account_name="Revolut")
+    assert res is not None
+    key, payload = res
+    assert len(key) == 16
+    assert payload["store_name"] == "BILLA AG"
+    assert payload["amount"] == 19.80
+    assert payload["date"] == "2026-12-17"
+    assert payload["transaction_type"] == "withdrawal"
+    assert payload["source_account"] == "Revolut"
+
+    # 2. Pending transaction should be skipped
+    tx_pending = dict(tx_debit, status="PDNG")
+    assert build_revolut_transaction_payload(tx_pending) is None
+
+    # 3. Top-up credit -> transfer
+    tx_topup = {
+        "status": "BOOK",
+        "credit_debit_indicator": "CRDT",
+        "transaction_amount": {"amount": "200.00", "currency": "EUR"},
+        "booking_date": "2026-12-18",
+        "debtor": {"name": "Bank99"},
+        "remittance_information": ["Top-up"],
+        "entry_reference": "rev-ref-002",
+    }
+    _, topup_payload = build_revolut_transaction_payload(tx_topup)
+    assert topup_payload["transaction_type"] == "transfer"
+    assert topup_payload["amount"] == 200.00
+    print("Revolut payload test passed!")
+
+
+def test_poller_db_and_queue_json_roundtrip():
+    print("Testing PollerDB deduplication and queue_inbox JSON loading...")
+    with tempfile.TemporaryDirectory() as root:
+        db = PollerDB(os.path.join(root, "pollers.sqlite3"))
+        qdir = os.path.join(root, "queue")
+
+        assert not db.is_seen("action", "k1")
+        payload = {"date": "2026-12-20", "amount": 9.99, "store_name": "Action", "description": "Test"}
+        path = stage_json(qdir, "action", "2026-12-20_action_k1.json", payload)
+        db.mark_seen("action", "k1", "2026-12-20_action_k1.json")
+        assert db.is_seen("action", "k1")
+
+        summary = summarize_queue(qdir)
+        assert summary["total"] == 1
+        assert summary["by_source"] == {"action": 1}
+
+        with open(path, "rb") as f:
+            loaded = load_queued_json_receipt(f.read(), ["Groceries"], ["Monthly"])
+        assert loaded["store_name"] == "Action"
+        assert loaded["amount"] == 9.99
+        assert loaded["available_categories"] == ["Groceries"]
+    print("PollerDB and queue JSON roundtrip tests passed!")
+
+
+if __name__ == "__main__":
+    test_dm_store_filter()
+    test_action_payload()
+    test_obi_payload()
+    test_revolut_payload()
+    test_poller_db_and_queue_json_roundtrip()
+    print("\nAll poller unit tests passed successfully!")

@@ -1,4 +1,4 @@
-"""Verification tests for lidl-poller/lidl_pdf_poller.py."""
+"""Verification tests for pollers/lidl_poller.py."""
 
 from __future__ import annotations
 
@@ -16,11 +16,11 @@ from pathlib import Path
 from typing import Any, Literal
 from unittest.mock import MagicMock, patch
 
-POLLER_DIR = Path(__file__).resolve().parent.parent / "lidl-poller"
+POLLER_DIR = Path(__file__).resolve().parent.parent / "pollers"
 sys.path.insert(0, str(POLLER_DIR))
 
-import lidl_pdf_poller as poller  # noqa: E402
-import get_refresh_token as auth_helper  # noqa: E402
+import lidl_poller as poller  # noqa: E402
+import lidl_login_helper as auth_helper  # noqa: E402
 
 
 SAMPLE_HTML_RECEIPT = """
