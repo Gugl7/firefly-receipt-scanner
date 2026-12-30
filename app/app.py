@@ -286,6 +286,24 @@ async def connections_revolut_start(
         return _render_upload_page(request, error_message=str(e), active_tab="connections")
 
 
+@app.get("/connections/revolut/callback", response_class=HTMLResponse)
+async def connections_revolut_callback(request: Request):
+    """Automatic Enable Banking OAuth redirect handler (no manual URL copy-paste needed)."""
+    settings = get_settings()
+    try:
+        res = finish_revolut_auth(
+            getattr(settings, "pollers_sessions_dir", "/data/sessions"),
+            str(request.url),
+        )
+        if res.get("account_uid"):
+            msg = "Revolut connected automatically! Booked EUR transactions will be polled."
+        else:
+            msg = "Revolut authorized! Select your EUR account below to finish."
+        return _render_upload_page(request, success_message=msg, active_tab="connections")
+    except Exception as e:
+        return _render_upload_page(request, error_message=str(e), active_tab="connections")
+
+
 @app.post("/connections/revolut/finish", response_class=HTMLResponse)
 async def connections_revolut_finish(request: Request, callback_url: str = Form(default="")):
     settings = get_settings()

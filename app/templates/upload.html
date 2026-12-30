@@ -201,7 +201,7 @@
                 {% if conn.has_cert %}
                 <form action="/connections/revolut/start" method="post" style="display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 8px 0;">
                     <input type="text" name="app_id" value="{{ conn.pending.app_id or '' }}" placeholder="Enable Banking App ID (UUID)" required style="flex: 1; min-width: 210px; padding: 7px;">
-                    <input type="text" name="redirect_url" value="{{ conn.pending.redirect_url or 'https://localhost/callback' }}" placeholder="Registered Redirect URL" required style="flex: 1; min-width: 190px; padding: 7px;">
+                    <input type="text" name="redirect_url" value="{{ conn.pending.redirect_url or request.url_for('connections_revolut_callback') }}" placeholder="Registered Redirect URL" required style="flex: 1; min-width: 190px; padding: 7px;">
                     <input type="text" name="country" value="AT" placeholder="Country" style="width: 60px; padding: 7px;">
                     <button type="submit" class="btn" style="padding: 7px 12px; margin: 0; font-size: 0.86em;">2. Start Revolut Auth</button>
                 </form>
