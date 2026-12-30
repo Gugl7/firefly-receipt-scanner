@@ -17,7 +17,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
@@ -260,28 +260,27 @@ async def connections_revolut_cert_download():
     )
 
 
-@app.post("/connections/revolut/start", response_class=HTMLResponse)
+@app.post("/connections/revolut/start")
 async def connections_revolut_start(
     request: Request,
     app_id: str = Form(default=""),
-    redirect_url: str = Form(default="https://localhost/callback"),
+    redirect_url: str = Form(default=""),
     bank_name: str = Form(default="Revolut"),
     country: str = Form(default="AT"),
 ):
     settings = get_settings()
+    target_redirect = (redirect_url or "").strip() or str(
+        request.url_for("connections_revolut_callback")
+    )
     try:
-        start_revolut_auth(
+        auth_url = start_revolut_auth(
             getattr(settings, "pollers_sessions_dir", "/data/sessions"),
             app_id=app_id,
-            redirect_url=redirect_url,
+            redirect_url=target_redirect,
             bank_name=bank_name,
             country=country,
         )
-        return _render_upload_page(
-            request,
-            success_message="Revolut consent link ready. Open it below, approve access, and paste the final redirect URL.",
-            active_tab="connections",
-        )
+        return RedirectResponse(url=auth_url, status_code=303)
     except Exception as e:
         return _render_upload_page(request, error_message=str(e), active_tab="connections")
 
