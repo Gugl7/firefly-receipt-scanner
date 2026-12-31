@@ -37,6 +37,35 @@ class PollerDB:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS auth_alerts (
+                    source TEXT PRIMARY KEY,
+                    alerted_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.commit()
+
+    def is_auth_alerted(self, source: str) -> bool:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM auth_alerts WHERE source = ?", (source,)
+            ).fetchone()
+            return row is not None
+
+    def mark_auth_alerted(self, source: str) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO auth_alerts (source, alerted_at) VALUES (?, ?)",
+                (source, now),
+            )
+            conn.commit()
+
+    def clear_auth_alert(self, source: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM auth_alerts WHERE source = ?", (source,))
             conn.commit()
 
     def is_seen(self, source: str, receipt_key: str) -> bool:
@@ -148,6 +177,25 @@ def stage_bytes(queue_dir: str, source: str, filename: str, data: bytes) -> str:
         os.fsync(f.fileno())
     os.replace(tmp_path, target_path)
     return target_path
+
+
+def post_webhook(webhook_url: str, payload: dict[str, Any], timeout: float = 15.0) -> bool:
+    """POST a JSON event to n8n (or any webhook URL). Never raises."""
+    url = (webhook_url or "").strip()
+    if not url:
+        return False
+    try:
+        import httpx
+
+        with httpx.Client(timeout=timeout) as client:
+            resp = client.post(url, json=payload)
+            if resp.status_code >= 400:
+                print(f"[webhook] HTTP {resp.status_code} from {url}: {resp.text[:200]}")
+                return False
+            return True
+    except Exception as e:
+        print(f"[webhook] Failed to notify {url}: {e}")
+        return False
 
 
 def stage_json(queue_dir: str, source: str, filename: str, payload: dict[str, Any]) -> str:

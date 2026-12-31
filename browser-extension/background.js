@@ -222,7 +222,29 @@ async function checkBrowserStoreTab(tabId) {
   }
 }
 
-// Intercept Lidl custom-scheme callback redirect across all navigation hooks
+// Intercept Lidl custom-scheme callback redirect across all navigation & HTTP redirect hooks
+// (Firefox shows "The address wasn't understood" on com.lidlplus.app:// without updating tab.url,
+// so webRequest.onBeforeRedirect catches the HTTP 302 Location header reliably in Firefox & Chrome.)
+if (chrome.webRequest && chrome.webRequest.onBeforeRedirect) {
+  chrome.webRequest.onBeforeRedirect.addListener(
+    (details) => {
+      if (details.redirectUrl && details.redirectUrl.startsWith('com.lidlplus.app://callback')) {
+        handleLidlCallback(details.tabId, details.redirectUrl);
+      }
+    },
+    { urls: ['https://accounts.lidl.com/*'] }
+  );
+}
+if (chrome.webRequest && chrome.webRequest.onBeforeRequest) {
+  chrome.webRequest.onBeforeRequest.addListener(
+    (details) => {
+      if (details.url && details.url.startsWith('com.lidlplus.app://callback')) {
+        handleLidlCallback(details.tabId, details.url);
+      }
+    },
+    { urls: ['<all_urls>'] }
+  );
+}
 chrome.webNavigation.onBeforeNavigate.addListener((details) => {
   if (details.frameId === 0) handleLidlCallback(details.tabId, details.url);
 });

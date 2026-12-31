@@ -24,6 +24,7 @@ from pollers.common import (
     is_before_since,
     parse_date_time,
     parse_price,
+    post_webhook,
     sha256_short,
     stage_json,
 )
@@ -157,7 +158,10 @@ def run_once(only_sources: list[str] | None = None) -> int:
         enabled = [s.lower() for s in only_sources]
 
     db = PollerDB(db_path)
+    webhook_url = os.environ.get("N8N_WEBHOOK_URL", "").strip()
+    public_url = os.environ.get("SCANNER_PUBLIC_URL", "").strip().rstrip("/")
     total_queued = 0
+    queued_by_source: dict[str, int] = {}
 
     for source in enabled:
         try:
@@ -200,13 +204,45 @@ def run_once(only_sources: list[str] | None = None) -> int:
                 print(f"[{source}] Unknown poller source; skipping.")
                 n = 0
 
+            # Successful poll clears any prior auth-expired alert for this source
+            db.clear_auth_alert(source)
             if n > 0:
                 print(f"[{source}] Queued {n} new receipt(s).")
+                queued_by_source[source] = n
             total_queued += n
         except AuthExpiredError as e:
             print(f"[{source}] AUTH EXPIRED: {e}")
+            if webhook_url and not db.is_auth_alerted(source):
+                from datetime import datetime, timezone
+
+                ok = post_webhook(
+                    webhook_url,
+                    {
+                        "event": "auth_expired",
+                        "source": source,
+                        "error": str(e),
+                        "connections_url": f"{public_url}/?tab=connections" if public_url else "",
+                        "occurred_at": datetime.now(timezone.utc).isoformat(),
+                    },
+                )
+                if ok:
+                    db.mark_auth_alerted(source)
         except Exception as e:
             print(f"[{source}] Error during poll: {e}")
+
+    if total_queued > 0 and webhook_url:
+        from datetime import datetime, timezone
+
+        post_webhook(
+            webhook_url,
+            {
+                "event": "receipts_queued",
+                "total_queued": total_queued,
+                "by_source": queued_by_source,
+                "review_url": f"{public_url}/" if public_url else "",
+                "occurred_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
 
     print(f"Poll cycle complete. Total newly queued: {total_queued}")
     return total_queued

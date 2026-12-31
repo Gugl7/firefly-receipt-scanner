@@ -7,7 +7,8 @@
     "cookies",
     "tabs",
     "scripting",
-    "webNavigation"
+    "webNavigation",
+    "webRequest"
   ],
   "host_permissions": [
     "https://*.dm.at/*",
@@ -19,7 +20,14 @@
     "https://*/*"
   ],
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "background.js",
+    "scripts": ["background.js"]
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "firefly-receipt-connector@local",
+      "strict_min_version": "121.0"
+    }
   },
   "content_scripts": [
     {
