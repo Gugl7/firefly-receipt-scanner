@@ -1,0 +1,289 @@
+// Background service worker: opens store login tab, waits for verified sign-in,
+// syncs session cookies / OAuth code back to firefly-receipt-scanner, and returns.
+
+const STORE_CONFIG = {
+  dm: {
+    startUrl: 'https://account.dm.at/purchases',
+    cookieDomain: 'dm.at',
+    matchHost: 'account.dm.at',
+    matchPath: /^\/purchases\/?$/,
+  },
+  action: {
+    startUrl: 'https://www.action.com/de-at/mein-action',
+    cookieDomain: 'action.com',
+    matchHost: 'www.action.com',
+    matchPath: /^\/de-at\/mein-action(?:\/|$)/,
+  },
+  obi: {
+    startUrl: 'https://www.obi.at/heyobi/customer-center/orders/store',
+    cookieDomain: 'obi.at',
+    matchHost: 'www.obi.at',
+    matchPath: /^\/heyobi\/customer-center\/orders\/store\/?$/,
+  },
+};
+
+// Active login sessions keyed by login tabId -> { source, origin, scannerTabId, finishing, timer }
+const activeFlows = new Map();
+
+function notifyScanner(flow, message) {
+  if (flow && flow.scannerTabId != null) {
+    chrome.tabs.sendMessage(flow.scannerTabId, message).catch(() => {});
+  }
+}
+
+function cleanupFlow(tabId) {
+  const flow = activeFlows.get(tabId);
+  if (!flow) return;
+  if (flow.timer) clearInterval(flow.timer);
+  activeFlows.delete(tabId);
+}
+
+async function finishAndReturn(tabId, flow) {
+  cleanupFlow(tabId);
+  try {
+    await chrome.tabs.remove(tabId);
+  } catch (_) {}
+  try {
+    await chrome.tabs.update(flow.scannerTabId, { active: true });
+  } catch (_) {}
+  notifyScanner(flow, { type: 'CONNECT_SUCCESS', source: flow.source });
+}
+
+async function handleLidlCallback(tabId, url) {
+  const flow = activeFlows.get(tabId);
+  if (!flow || flow.source !== 'lidl' || flow.finishing) return;
+  if (!url || !url.startsWith('com.lidlplus.app://callback') || !url.includes('code=')) return;
+
+  flow.finishing = true;
+  try {
+    const resp = await fetch(`${flow.origin}/connections/api/lidl/finish`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ callback_url: url }),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) {
+      throw new Error(data.error || `HTTP ${resp.status}`);
+    }
+    await finishAndReturn(tabId, flow);
+  } catch (err) {
+    cleanupFlow(tabId);
+    notifyScanner(flow, {
+      type: 'CONNECT_ERROR',
+      source: 'lidl',
+      error: String(err.message || err),
+    });
+  }
+}
+
+async function probeStoreAuthenticated(tabId, source) {
+  const [{ result }] = await chrome.scripting.executeScript({
+    target: { tabId },
+    world: 'MAIN',
+    args: [source],
+    func: async (src) => {
+      try {
+        if (src === 'dm') {
+          if (location.origin !== 'https://account.dm.at' || !/^\/purchases\/?$/.test(location.pathname)) {
+            return { ready: false };
+          }
+          if (!window.DmAuthenticationApi || !window.DmAuthenticationApi.authFetch) {
+            return { ready: false };
+          }
+          let token = null;
+          if (window.DmAuthenticationApi.getAccessToken) {
+            try {
+              token = await window.DmAuthenticationApi.getAccessToken();
+            } catch (_) {}
+          }
+          const r = await window.DmAuthenticationApi.authFetch(
+            'https://purchasehistory-prod.services.dmtech.com/v1/purchasehistory?size=1',
+            { headers: { Src: 'web' } }
+          );
+          if (!r.ok) return { ready: false };
+          return { ready: true, dm_access_token: token || null };
+        }
+
+        if (src === 'action') {
+          if (location.origin !== 'https://www.action.com' || !/^\/de-at\/mein-action(?:\/|$)/.test(location.pathname)) {
+            return { ready: false };
+          }
+          const body = {
+            operationName: 'ReceiptList',
+            query: 'query ReceiptList($limit:Int){receiptList(limit:$limit){receipts{id}}}',
+            variables: { limit: 1 },
+            extensions: { headers: { 'Accept-Language': 'de-AT' } },
+          };
+          const r = await fetch('/api/graphql', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept-Language': 'de-AT',
+              'apollographql-client-name': 'web',
+              'x-apollo-operation-name': 'ReceiptList',
+            },
+            body: JSON.stringify(body),
+          });
+          if (!r.ok) return { ready: false };
+          const data = await r.json();
+          if (data && data.data && data.data.receiptList && Array.isArray(data.data.receiptList.receipts)) {
+            return { ready: true };
+          }
+          return { ready: false };
+        }
+
+        if (src === 'obi') {
+          if (location.origin !== 'https://www.obi.at' || !/^\/heyobi\/customer-center\/orders\/store\/?$/.test(location.pathname)) {
+            return { ready: false };
+          }
+          const t = 'application/vnd.obi.bff.receipts.purchases.v1+json';
+          const r = await fetch('/api/heyobi/v1/bffs/receipts/purchases', {
+            credentials: 'same-origin',
+            headers: { Accept: t, 'Content-Type': t, 'X-Obi-Locale': 'de-AT' },
+          });
+          if (!r.ok) return { ready: false };
+          return { ready: true };
+        }
+      } catch (_) {}
+      return { ready: false };
+    },
+  });
+  return result || { ready: false };
+}
+
+async function checkBrowserStoreTab(tabId) {
+  const flow = activeFlows.get(tabId);
+  if (!flow || flow.finishing || !STORE_CONFIG[flow.source]) return;
+
+  let tab;
+  try {
+    tab = await chrome.tabs.get(tabId);
+  } catch (_) {
+    cleanupFlow(tabId);
+    return;
+  }
+  if (!tab.url || tab.status === 'loading') return;
+
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(tab.url);
+  } catch (_) {
+    return;
+  }
+
+  const cfg = STORE_CONFIG[flow.source];
+  if (parsedUrl.hostname !== cfg.matchHost || !cfg.matchPath.test(parsedUrl.pathname)) {
+    return;
+  }
+
+  let probe;
+  try {
+    probe = await probeStoreAuthenticated(tabId, flow.source);
+  } catch (_) {
+    return;
+  }
+  if (!probe.ready) return;
+
+  flow.finishing = true;
+  try {
+    const rawCookies = await chrome.cookies.getAll({ domain: cfg.cookieDomain });
+    const cookies = rawCookies.map((c) => ({
+      name: c.name,
+      value: c.value,
+      domain: c.domain,
+      path: c.path || '/',
+      secure: Boolean(c.secure),
+      httpOnly: Boolean(c.httpOnly),
+    }));
+
+    const payload = { cookies, origins: [] };
+    if (probe.dm_access_token) {
+      payload.dm_access_token = probe.dm_access_token;
+    }
+
+    const resp = await fetch(`${flow.origin}/connections/api/session/${flow.source}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) {
+      throw new Error(data.error || `HTTP ${resp.status}`);
+    }
+    await finishAndReturn(tabId, flow);
+  } catch (err) {
+    cleanupFlow(tabId);
+    notifyScanner(flow, {
+      type: 'CONNECT_ERROR',
+      source: flow.source,
+      error: String(err.message || err),
+    });
+  }
+}
+
+// Intercept Lidl custom-scheme callback redirect across all navigation hooks
+chrome.webNavigation.onBeforeNavigate.addListener((details) => {
+  if (details.frameId === 0) handleLidlCallback(details.tabId, details.url);
+});
+chrome.webNavigation.onErrorOccurred.addListener((details) => {
+  if (details.frameId === 0) handleLidlCallback(details.tabId, details.url);
+});
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  const url = changeInfo.url || (tab && tab.url);
+  if (url && url.startsWith('com.lidlplus.app://callback')) {
+    handleLidlCallback(tabId, url);
+    return;
+  }
+  if (changeInfo.status === 'complete' && activeFlows.has(tabId)) {
+    checkBrowserStoreTab(tabId);
+  }
+});
+chrome.tabs.onRemoved.addListener((tabId) => {
+  cleanupFlow(tabId);
+});
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || msg.type !== 'START_CONNECT') return;
+
+  (async () => {
+    const source = String(msg.source || '').toLowerCase();
+    const origin = String(msg.origin || '').replace(/\/+$/, '');
+    const scannerTabId = sender.tab ? sender.tab.id : null;
+
+    let targetUrl = '';
+    if (source === 'lidl') {
+      const resp = await fetch(`${origin}/connections/api/lidl/start`, { method: 'POST' });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok || !data.auth_url) {
+        throw new Error(data.error || 'Could not start Lidl OAuth flow.');
+      }
+      targetUrl = data.auth_url;
+    } else if (STORE_CONFIG[source]) {
+      targetUrl = STORE_CONFIG[source].startUrl;
+    } else {
+      throw new Error(`Unsupported source: ${source}`);
+    }
+
+    const loginTab = await chrome.tabs.create({ url: targetUrl, active: true });
+    const flow = {
+      source,
+      origin,
+      scannerTabId,
+      finishing: false,
+      timer: null,
+    };
+
+    if (STORE_CONFIG[source]) {
+      // Poll every 1.5s while user signs in so SPA redirects without full reload are caught immediately
+      flow.timer = setInterval(() => checkBrowserStoreTab(loginTab.id), 1500);
+    }
+
+    activeFlows.set(loginTab.id, flow);
+    sendResponse({ ok: true });
+  })().catch((err) => {
+    sendResponse({ ok: false, error: String(err.message || err) });
+  });
+
+  return true; // keep message channel open for async sendResponse
+});

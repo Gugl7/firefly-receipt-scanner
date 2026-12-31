@@ -127,6 +127,12 @@
     </div>
     {% endif %}
 
+    <div id="connector-status-banner" style="background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.3); border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; font-size: 0.88em;">
+        🔌 <strong>1-Click Auto-Login Connector:</strong> Load the included <code>browser-extension/</code> folder once in Chrome/Brave/Edge (<code>chrome://extensions</code> → Developer mode → <em>Load unpacked</em>) so clicking <strong>Connect</strong> opens login and returns automatically with your token saved.
+    </div>
+
+    <div id="connector-live-msg" style="display: none; border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; font-size: 0.9em;"></div>
+
     {% for conn in connections or [] %}
     <div style="border: 1px solid rgba(148, 163, 184, 0.35); border-radius: 10px; padding: 14px 16px; margin-bottom: 14px;">
         <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap;">
@@ -158,64 +164,64 @@
 
         <div style="margin-top: 12px;">
             {% if conn.auth_type == 'lidl_oauth' %}
-                <form action="/connections/lidl/start" method="post" style="margin: 0 0 8px 0;">
-                    <button type="submit" class="btn" style="padding: 7px 12px; margin: 0; font-size: 0.9em;">
-                        {% if conn.connected %}Reconnect Lidl Plus{% else %}Start Lidl Plus Sign-In{% endif %}
-                    </button>
-                </form>
-                {% if conn.pending_auth_url %}
-                <div style="background: rgba(59, 130, 246, 0.08); border-radius: 8px; padding: 10px; margin-top: 8px;">
-                    <div style="font-size: 0.86em; margin-bottom: 6px;">
-                        1. <a href="{{ conn.pending_auth_url }}" target="_blank" rel="noopener noreferrer"><strong>Open Lidl Plus sign-in page ↗</strong></a> (open DevTools Console to copy <code>com.lidlplus.app://callback?code=...</code> after 2FA).
+                <button type="button" class="btn" onclick="startAutoConnect('lidl')" style="padding: 8px 14px; margin: 0; font-size: 0.9em;">
+                    {% if conn.connected %}Reconnect Lidl Plus{% else %}Connect Lidl Plus{% endif %}
+                </button>
+                <details style="margin-top: 10px; font-size: 0.84em; opacity: 0.85;">
+                    <summary style="cursor: pointer;">Manual fallback (without browser extension)</summary>
+                    <div style="margin-top: 8px;">
+                        <form action="/connections/lidl/start" method="post" style="margin: 0 0 8px 0;">
+                            <button type="submit" style="padding: 5px 10px; cursor: pointer;">Generate Sign-In Link</button>
+                        </form>
+                        {% if conn.pending_auth_url %}
+                        <div style="margin-bottom: 6px;">
+                            <a href="{{ conn.pending_auth_url }}" target="_blank" rel="noopener noreferrer">Open Lidl sign-in page ↗</a>
+                        </div>
+                        <form action="/connections/lidl/finish" method="post" style="display: flex; gap: 8px; flex-wrap: wrap; margin: 0;">
+                            <input type="text" name="callback_url" placeholder="Paste com.lidlplus.app://callback?code=..." required style="flex: 1; min-width: 220px; padding: 6px;">
+                            <button type="submit" style="padding: 6px 10px; cursor: pointer;">Finish</button>
+                        </form>
+                        {% endif %}
                     </div>
-                    <form action="/connections/lidl/finish" method="post" style="display: flex; gap: 8px; flex-wrap: wrap; margin: 0;">
-                        <input type="text" name="callback_url" placeholder="Paste com.lidlplus.app://callback?code=... here" required style="flex: 1; min-width: 220px; padding: 7px;">
-                        <button type="submit" class="btn" style="padding: 7px 12px; margin: 0;">Finish Sign-In</button>
-                    </form>
-                </div>
-                {% endif %}
+                </details>
 
             {% elif conn.auth_type == 'browser_session' %}
-                <div style="font-size: 0.84em; opacity: 0.85; margin-bottom: 8px;">
-                    Run <code>{{ conn.helper_cmd }}</code> on your laptop to sign in at
-                    <a href="{{ conn.portal_url }}" target="_blank" rel="noopener noreferrer">{{ conn.portal_url }} ↗</a>,
-                    then upload the generated <code>{{ conn.id }}_state.json</code> below:
-                </div>
-                <form action="/connections/session/{{ conn.id }}" method="post" enctype="multipart/form-data" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0;">
-                    <input type="file" name="session_file" accept=".json,application/json" required style="font-size: 0.86em;">
-                    <button type="submit" class="btn" style="padding: 7px 12px; margin: 0; font-size: 0.88em;">Upload Session JSON</button>
-                </form>
+                <button type="button" class="btn" onclick="startAutoConnect('{{ conn.id }}')" style="padding: 8px 14px; margin: 0; font-size: 0.9em;">
+                    {% if conn.connected %}Reconnect {{ conn.title }}{% else %}Connect {{ conn.title }}{% endif %}
+                </button>
+                <details style="margin-top: 10px; font-size: 0.84em; opacity: 0.85;">
+                    <summary style="cursor: pointer;">Manual fallback (upload session file)</summary>
+                    <div style="margin-top: 8px;">
+                        <div style="margin-bottom: 6px;">Run <code>{{ conn.helper_cmd }}</code> and upload <code>{{ conn.id }}_state.json</code>:</div>
+                        <form action="/connections/session/{{ conn.id }}" method="post" enctype="multipart/form-data" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0;">
+                            <input type="file" name="session_file" accept=".json,application/json" required>
+                            <button type="submit" style="padding: 5px 10px; cursor: pointer;">Upload</button>
+                        </form>
+                    </div>
+                </details>
 
             {% elif conn.auth_type == 'enable_banking' %}
                 <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+                    {% if not conn.has_cert %}
                     <form action="/connections/revolut/cert" method="post" style="margin: 0;">
-                        <button type="submit" class="btn" style="padding: 7px 12px; margin: 0; font-size: 0.86em;">
-                            {% if conn.has_cert %}Regenerate / Verify Certificate{% else %}1. Generate Certificate{% endif %}
-                        </button>
+                        <button type="submit" class="btn" style="padding: 7px 12px; margin: 0; font-size: 0.88em;">1. Generate Certificate</button>
                     </form>
-                    {% if conn.has_cert %}
-                    <a href="/connections/revolut/cert.pem" class="btn" style="padding: 7px 12px; margin: 0; font-size: 0.86em; text-decoration: none; display: inline-block;">Download cert.pem</a>
+                    {% else %}
+                    <a href="/connections/revolut/cert.pem" style="padding: 6px 11px; border: 1px solid rgba(59, 130, 246, 0.45); border-radius: 6px; font-size: 0.84em; text-decoration: none;">Download cert.pem</a>
                     {% endif %}
                 </div>
 
                 {% if conn.has_cert %}
                 <form action="/connections/revolut/start" method="post" style="display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 8px 0;">
                     <input type="text" name="app_id" value="{{ conn.pending.app_id or '' }}" placeholder="Enable Banking App ID (UUID)" required style="flex: 1; min-width: 210px; padding: 7px;">
-                    <input type="text" name="redirect_url" value="{{ conn.pending.redirect_url or request.url_for('connections_revolut_callback') }}" placeholder="Registered Redirect URL" required style="flex: 1; min-width: 190px; padding: 7px;">
-                    <input type="text" name="country" value="AT" placeholder="Country" style="width: 60px; padding: 7px;">
-                    <button type="submit" class="btn" style="padding: 7px 12px; margin: 0; font-size: 0.86em;">2. Start Revolut Auth</button>
+                    <input type="hidden" name="redirect_url" value="{{ conn.pending.redirect_url or request.url_for('connections_revolut_callback') }}">
+                    <input type="hidden" name="country" value="AT">
+                    <button type="submit" class="btn" style="padding: 8px 14px; margin: 0; font-size: 0.9em;">
+                        {% if conn.connected %}Reconnect Revolut{% else %}Connect Revolut{% endif %}
+                    </button>
                 </form>
-                {% endif %}
-
-                {% if conn.pending and conn.pending.auth_url and not conn.pending.accounts %}
-                <div style="background: rgba(59, 130, 246, 0.08); border-radius: 8px; padding: 10px; margin-top: 8px;">
-                    <div style="font-size: 0.86em; margin-bottom: 6px;">
-                        3. <a href="{{ conn.pending.auth_url }}" target="_blank" rel="noopener noreferrer"><strong>Approve Revolut access in browser ↗</strong></a>, then paste the final redirect URL (containing <code>?code=...</code>):
-                    </div>
-                    <form action="/connections/revolut/finish" method="post" style="display: flex; gap: 8px; flex-wrap: wrap; margin: 0;">
-                        <input type="text" name="callback_url" placeholder="https://localhost/callback?code=...&state=..." required style="flex: 1; min-width: 220px; padding: 7px;">
-                        <button type="submit" class="btn" style="padding: 7px 12px; margin: 0;">Finish Auth</button>
-                    </form>
+                <div style="font-size: 0.78em; opacity: 0.72;">
+                    Register redirect URL in Enable Banking: <code>{{ request.url_for('connections_revolut_callback') }}</code>
                 </div>
                 {% endif %}
 
@@ -232,9 +238,19 @@
                 </div>
                 {% endif %}
 
+                {% if conn.pending and conn.pending.auth_url and not conn.pending.accounts %}
+                <details style="margin-top: 8px; font-size: 0.84em; opacity: 0.85;">
+                    <summary style="cursor: pointer;">Manual callback fallback</summary>
+                    <form action="/connections/revolut/finish" method="post" style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px;">
+                        <input type="text" name="callback_url" placeholder="Paste callback URL with ?code=..." required style="flex: 1; min-width: 220px; padding: 6px;">
+                        <button type="submit" style="padding: 6px 10px; cursor: pointer;">Finish</button>
+                    </form>
+                </details>
+                {% endif %}
+
             {% elif conn.auth_type == 'drop_folder' %}
                 <div style="font-size: 0.84em; opacity: 0.85;">
-                    Save or sync exported jö digital receipts (PDF/images) into <code>./queue/joe/</code> (e.g. via Syncthing or Nextcloud) and they will appear automatically in the queue banner above.
+                    Save or sync exported jö digital receipts (PDF/images) into <code>./queue/joe/</code> and they will appear automatically in the queue banner above.
                 </div>
             {% endif %}
         </div>
@@ -320,8 +336,52 @@
         }
     }
 
+    function updateConnectorBanner() {
+        const banner = document.getElementById('connector-status-banner');
+        if (!banner) return;
+        if (document.documentElement.dataset.fireflyConnector === 'ready') {
+            banner.style.background = 'rgba(34, 197, 94, 0.1)';
+            banner.style.borderColor = 'rgba(34, 197, 94, 0.35)';
+            banner.innerHTML = '✅ <strong>Auto-Login Connector active</strong> — click <strong>Connect</strong> on any store to sign in and sync automatically.';
+        }
+    }
+
+    function showConnectorMessage(text, isError) {
+        const box = document.getElementById('connector-live-msg');
+        if (!box) return;
+        box.style.display = 'block';
+        box.style.background = isError ? 'rgba(239, 68, 68, 0.12)' : 'rgba(59, 130, 246, 0.12)';
+        box.style.border = isError ? '1px solid rgba(239, 68, 68, 0.4)' : '1px solid rgba(59, 130, 246, 0.35)';
+        box.style.color = isError ? '#b91c1c' : 'inherit';
+        box.textContent = text;
+    }
+
+    function startAutoConnect(source) {
+        if (document.documentElement.dataset.fireflyConnector !== 'ready') {
+            showConnectorMessage(
+                'Load the browser-extension/ folder in chrome://extensions (Developer mode → Load unpacked) once to enable 1-click automatic login & token return.',
+                true
+            );
+            return;
+        }
+        showConnectorMessage(`Opening ${source} sign-in tab... Sign in there and this page will update automatically.`, false);
+        window.postMessage({ type: 'FIREFLY_CONNECT_START', source: source }, '*');
+    }
+
+    window.addEventListener('firefly-connector-ready', updateConnectorBanner);
+    window.addEventListener('message', function(event) {
+        if (event.source !== window || !event.data) return;
+        if (event.data.type === 'FIREFLY_CONNECT_DONE') {
+            showConnectorMessage(`Connected ${event.data.source}! Reloading...`, false);
+            window.location.href = '/?tab=connections';
+        } else if (event.data.type === 'FIREFLY_CONNECT_ERROR') {
+            showConnectorMessage(`Connection error (${event.data.source}): ${event.data.error}`, true);
+        }
+    });
+
     document.addEventListener('DOMContentLoaded', function() {
         setMode("{{ active_tab or 'files' }}");
+        updateConnectorBanner();
     });
 
     function updateFileCount(input) {

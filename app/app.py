@@ -17,7 +17,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
@@ -348,6 +348,41 @@ async def connections_disconnect(request: Request, source: str):
         success_message=f"Disconnected {source}.",
         active_tab="connections",
     )
+
+
+# --- JSON API endpoints for automatic browser-extension login & token sync ---
+
+@app.post("/connections/api/lidl/start")
+async def api_connections_lidl_start():
+    settings = get_settings()
+    try:
+        auth_url = start_lidl_oauth(getattr(settings, "pollers_sessions_dir", "/data/sessions"))
+        return JSONResponse({"ok": True, "auth_url": auth_url})
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+
+
+@app.post("/connections/api/lidl/finish")
+async def api_connections_lidl_finish(request: Request):
+    settings = get_settings()
+    try:
+        body = await request.json()
+        callback_url = str(body.get("callback_url") or "")
+        finish_lidl_oauth(getattr(settings, "pollers_sessions_dir", "/data/sessions"), callback_url)
+        return JSONResponse({"ok": True, "source": "lidl"})
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+
+
+@app.post("/connections/api/session/{source}")
+async def api_connections_save_session(source: str, request: Request):
+    settings = get_settings()
+    try:
+        raw = await request.body()
+        save_browser_session(getattr(settings, "pollers_sessions_dir", "/data/sessions"), source, raw)
+        return JSONResponse({"ok": True, "source": source})
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
 
 
 @app.post("/queue/review")
