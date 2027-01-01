@@ -140,14 +140,14 @@ def test_poller_db_and_queue_json_roundtrip():
 
         assert not db.is_seen("action", "k1")
         payload = {
-            "date": "2026-12-20",
-            "amount": 9.99,
+            "date": "2026-12-31",
+            "amount": 4.86,
             "store_name": "Action",
-            "description": "Test",
-            "ocr_text": "Action · Wien\nTotal 9.99 EUR",
+            "description": "Purchase at Action (Wien - Hauptbahnhof)",
+            "ocr_text": "Action · Wien - Hauptbahnhof\nFreitag, 18. Dezember 2026 um 14:02\nTotal 4.86 EUR",
         }
-        path = stage_json(qdir, "action", "2026-12-20_action_k1.json", payload)
-        db.mark_seen("action", "k1", "2026-12-20_action_k1.json")
+        path = stage_json(qdir, "action", "2026-12-31_action_k1.json", payload)
+        db.mark_seen("action", "k1", "2026-12-31_action_k1.json")
         assert db.is_seen("action", "k1")
 
         summary = summarize_queue(qdir)
@@ -157,7 +157,9 @@ def test_poller_db_and_queue_json_roundtrip():
         with open(path, "rb") as f:
             loaded = load_queued_json_receipt(f.read(), ["Groceries"], ["Monthly"])
         assert loaded["store_name"] == "Action"
-        assert loaded["amount"] == 9.99
+        assert loaded["amount"] == 4.86
+        assert loaded["date"] == "2026-12-18", f"Expected repaired date 2026-12-18, got {loaded['date']}"
+        assert loaded["time"] == "14:02"
         assert loaded["available_categories"] == ["Groceries"]
         assert loaded["image_base64"] != ""
         assert loaded["original_file_base64"] != ""

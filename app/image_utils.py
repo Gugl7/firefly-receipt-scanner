@@ -261,14 +261,14 @@ def render_receipt_text_image(ocr_text: str) -> tuple[str, str]:
     for idx, line in enumerate(wrapped):
         fnt = bold_font if idx == 0 else font
         bbox = draw_m.textbbox((0, 0), line or "Ag", font=fnt)
-        w = bbox[2] - bbox[0]
-        h = max(16, bbox[3] - bbox[1])
+        w = int(bbox[2] - bbox[0])
+        h = max(16, int(bbox[3] - bbox[1]))
         if w > max_w:
             max_w = w
         line_heights.append(h)
 
-    img_w = min(900, max_w + pad_x * 2)
-    img_h = sum(line_heights) + line_gap * max(0, len(wrapped) - 1) + pad_y * 2 + 12
+    img_w = int(min(900, max_w + pad_x * 2))
+    img_h = int(sum(line_heights) + line_gap * max(0, len(wrapped) - 1) + pad_y * 2 + 12)
 
     img = Image.new("RGB", (img_w, img_h), (255, 255, 255))
     draw = ImageDraw.Draw(img)
@@ -280,10 +280,10 @@ def render_receipt_text_image(ocr_text: str) -> tuple[str, str]:
         fnt = bold_font if idx == 0 else font
         color = (15, 23, 42) if idx == 0 else (30, 41, 59)
         if line:
-            draw.text((pad_x, y), line, fill=color, font=fnt)
+            draw.text((pad_x, int(y)), line, fill=color, font=fnt)
         y += line_heights[idx] + line_gap
         if idx == 0:
-            draw.line([(pad_x, y - 2), (img_w - pad_x, y - 2)], fill=(203, 213, 225), width=1)
+            draw.line([(pad_x, int(y - 2)), (img_w - pad_x, int(y - 2))], fill=(203, 213, 225), width=1)
             y += 6
 
     jpg_buf = io.BytesIO()

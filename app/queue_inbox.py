@@ -9,9 +9,11 @@ either directly or inside a source-named subfolder (e.g. /data/queue/lidl/,
 
 import json
 import os
+import traceback
 from typing import Any
 
 from .image_utils import build_attachment_filename, render_receipt_text_image
+from .receipt_parser import extract_date_and_time
 
 SUPPORTED_QUEUE_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png", ".webp", ".json"}
 QUEUE_SOURCES_FILENAME = "queue_sources.json"
@@ -28,17 +30,28 @@ def load_queued_json_receipt(
         raise ValueError("Queued JSON receipt must be a JSON object.")
 
     date_str = str(data.get("date") or "")
+    time_str = str(data.get("time") or "")
     store_name = str(data.get("store_name") or "Unknown Store")
     ocr_text = str(data.get("ocr_text") or "")
     image_b64 = str(data.get("image_base64") or "")
     orig_b64 = str(data.get("original_file_base64") or "")
     orig_fname = str(data.get("original_filename") or "")
 
+    # Repair stale/fallback dates on already-queued JSON receipts using printed date in ocr_text
+    if ocr_text.strip():
+        parsed_date, parsed_time = extract_date_and_time(ocr_text)
+        if parsed_date and parsed_date != date_str:
+            print(f"[QueueInbox] Repaired queued receipt date from ocr_text: {date_str!r} -> {parsed_date!r}")
+            date_str = parsed_date
+        if not time_str and parsed_time:
+            time_str = parsed_time
+
     # Render a clean thermal-style receipt preview image so queued JSON receipts
     # (Action, OBI, Lidl, Revolut) look and attach identically to uploaded receipt photos.
     if not image_b64 and ocr_text.strip():
         try:
             image_b64, rendered_png_b64 = render_receipt_text_image(ocr_text)
+            print(f"[QueueInbox] Rendered preview image for {store_name} ({len(image_b64)} b64 chars)")
             if not orig_b64:
                 orig_b64 = rendered_png_b64
                 orig_fname = build_attachment_filename(
@@ -48,10 +61,11 @@ def load_queued_json_receipt(
                 )
         except Exception as e:
             print(f"Warning: Could not render receipt preview image: {e}")
+            traceback.print_exc()
 
     return {
         "date": date_str,
-        "time": str(data.get("time") or ""),
+        "time": time_str,
         "amount": float(data.get("amount") or 0.0),
         "store_name": store_name,
         "description": str(data.get("description") or "Receipt"),
