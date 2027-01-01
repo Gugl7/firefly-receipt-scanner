@@ -16,7 +16,7 @@
         <!-- Apple Touch Icons -->
         <link rel="apple-touch-icon" sizes="144x144" href="{{ url_for('static', path='images/favicon_144x144.png') }}">
         <link rel="manifest" href="{{ url_for('static', path='manifest.json') }}">
-        <link rel="stylesheet" href="{{ url_for('static', path='css/styles.css') }}">
+        <link rel="stylesheet" href="{{ url_for('static', path='css/styles.css') }}?v={{ css_version or '1' }}">
         {% block extra_head %}{% endblock %}
     </head>
     <body>

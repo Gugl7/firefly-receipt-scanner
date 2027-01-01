@@ -298,7 +298,7 @@
 </div>
 
 <!-- Built-in Interactive Playwright Remote Login Modal -->
-<div id="remote-login-modal" class="remote-login-modal" style="display: none;">
+<div id="remote-login-modal" class="remote-login-modal" style="display: none; position: fixed; inset: 0; z-index: 9999; background: rgba(15, 23, 42, 0.78); align-items: center; justify-content: center; padding: 12px;">
     <div class="remote-login-dialog">
         <div class="remote-login-header">
             <div>
@@ -449,9 +449,11 @@
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ source }),
             });
-            const data = await resp.json();
+            const rawText = await resp.text();
+            let data = {};
+            try { data = JSON.parse(rawText); } catch (_) {}
             if (!resp.ok || !data.ok) {
-                throw new Error(data.error || `HTTP ${resp.status}`);
+                throw new Error(data.error || rawText.slice(0, 200) || `HTTP ${resp.status}`);
             }
             if (data.width) remoteViewportW = data.width;
             if (data.height) remoteViewportH = data.height;

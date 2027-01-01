@@ -140,8 +140,12 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=["*"])
 os.makedirs("app/static", exist_ok=True)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 
-# Set up templates
+# Set up templates (with automatic CSS cache-buster based on styles.css mtime)
 templates = Jinja2Templates(directory="app/templates")
+try:
+    templates.env.globals["css_version"] = str(int(os.path.getmtime("app/static/css/styles.css")))
+except OSError:
+    templates.env.globals["css_version"] = "1"
 
 
 def _render_upload_page(
