@@ -9,15 +9,17 @@ schedule and stages receipts into QUEUE_DIR/<source>/ for firefly-receipt-scanne
 import argparse
 from datetime import date, timedelta
 from html import unescape
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import re
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from pollers.action_poller import poll_action
+from pollers.action_poller import poll_action, test_action_session
 from pollers.common import (
     AuthExpiredError,
     PollerDB,
@@ -29,9 +31,9 @@ from pollers.common import (
     sha256_short,
     stage_json,
 )
-from pollers.dm_poller import poll_dm
+from pollers.dm_poller import poll_dm, test_dm_session
 from pollers.joe_poller import poll_joe_nextcloud
-from pollers.obi_poller import poll_obi
+from pollers.obi_poller import poll_obi, test_obi_session
 from pollers.revolut_poller import poll_revolut
 
 LIDL_TOKEN_URL = "https://accounts.lidl.com/connect/token"
@@ -379,6 +381,72 @@ def run_once(only_sources: list[str] | None = None) -> int:
     return total_queued
 
 
+def _start_control_server(sessions_dir: str, port: int) -> ThreadingHTTPServer | None:
+    """
+    Internal HTTP server (Docker network only) so `receipt-scanner`'s "Test Connection"
+    button can verify dm/Action/OBI inside the persistent Chromium profile.
+    """
+    if port <= 0:
+        return None
+
+    testers = {
+        "dm": (test_dm_session, "dm_state.json"),
+        "action": (test_action_session, "action_state.json"),
+        "obi": (test_obi_session, "obi_state.json"),
+    }
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+        def _send_json(self, code: int, payload: dict) -> None:
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            if self.path == "/health":
+                self._send_json(200, {"ok": True})
+                return
+            self._send_json(404, {"error": "not_found"})
+
+        def do_POST(self) -> None:
+            m = re.match(r"^/test/([a-z0-9_-]+)/?$", self.path.strip().lower())
+            if not m:
+                self._send_json(404, {"error": "not_found"})
+                return
+            src = m.group(1)
+            if src not in testers:
+                self._send_json(400, {"error": f"Unsupported browser test source: {src}"})
+                return
+            fn, fname = testers[src]
+            state, msg = fn(os.path.join(sessions_dir, fname))
+            _write_connection_health(sessions_dir, src, state, msg)
+            from datetime import datetime, timezone
+
+            self._send_json(
+                200,
+                {
+                    "state": state,
+                    "message": msg,
+                    "checked_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+                },
+            )
+
+    try:
+        server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        print(f"[control] Listening on 0.0.0.0:{port} for browser connection checks")
+        return server
+    except Exception as e:
+        print(f"[control] Failed to start control server on port {port}: {e}")
+        return None
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run unified receipt pollers.")
     parser.add_argument("--once", action="store_true", help="Run a single poll cycle and exit.")
@@ -396,6 +464,10 @@ def main() -> None:
     if args.once:
         run_once(args.sources)
         return
+
+    sessions_dir = os.environ.get("SESSIONS_DIR", "/data/sessions")
+    api_port = int(os.environ.get("POLLER_API_PORT", "8001"))
+    _start_control_server(sessions_dir, api_port)
 
     interval = max(60, int(os.environ.get("POLL_INTERVAL_SECONDS", "3600")))
     print(f"Starting unified receipt pollers (interval: {interval}s)...")

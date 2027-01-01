@@ -10,6 +10,7 @@ services:
       - HOME=/root
       - RECEIPT_QUEUE_DIR=/data/queue
       - POLLERS_SESSIONS_DIR=/data/sessions
+      - POLLERS_API_URL=http://receipt-pollers:8001
     volumes:
       - /root/.local/bin/agy:/usr/local/bin/agy:ro
       - /root/.gemini:/root/.gemini
@@ -21,6 +22,7 @@ services:
     build:
       context: ./pollers
       dockerfile: Dockerfile
+    shm_size: "256m"
     env_file:
       - path: ./pollers/.env
         required: false

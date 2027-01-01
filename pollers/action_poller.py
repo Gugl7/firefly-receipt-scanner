@@ -1,17 +1,23 @@
 """
-Action Austria receipt poller (pure HTTP, no Chromium required).
+Action Austria receipt poller.
 
-Reads cookies from a saved session file (`action_state.json`) and queries
-Action's GraphQL endpoint (`https://www.action.com/api/graphql`) directly via httpx,
-staging structured `.json` receipts into `<queue_dir>/action/`.
+When Chromium + playwright-core are available (default inside `receipt-pollers`),
+runs inside a persistent per-store Chromium profile (`browser_profiles/action`)
+on `https://www.action.com/de-at/mein-action/` and executes `fetch('/api/graphql')`
+in-page — matching `automatic-invoice`'s `ActionAccount` so SAP Gigya JS on
+`login.action.com` silently renews short-lived cookies across polls.
+
+Falls back to direct httpx when running without a browser runtime.
 """
 
 from datetime import date
+import json
 import os
+import re
 from typing import Any
+from urllib.parse import urlparse
 
-import httpx
-
+from .browser_session import has_browser_runtime, open_store_page
 from .common import (
     AuthExpiredError,
     PollerDB,
@@ -25,6 +31,7 @@ from .common import (
     update_session_cookies,
 )
 
+ACTION_START_URL = "https://www.action.com/de-at/mein-action/"
 ACTION_GRAPHQL_URL = "https://www.action.com/api/graphql"
 
 _LIST_QUERY = (
@@ -91,16 +98,160 @@ def build_action_receipt_payload(record: dict[str, Any], fallback_datetime: str 
     }
 
 
-def poll_action(
+def _is_action_account_url(url: str) -> bool:
+    p = urlparse(url or "")
+    return p.scheme == "https" and p.hostname == "www.action.com" and bool(
+        re.match(r"^/de-at/mein-action(?:/|$)", p.path)
+    )
+
+
+def _is_action_auth_error(err_str: str) -> bool:
+    upper = err_str.upper()
+    return any(tok in upper for tok in ("USER_LOGGED_OUT", "UNAUTHENTICATED", "INVALID ACCESS", "REFRESH TOKEN"))
+
+
+def _action_browser_gql(page: Any, operation: str, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+    """Execute Action's GraphQL query inside `https://www.action.com/de-at/mein-action/`."""
+    body = {
+        "operationName": operation,
+        "query": query,
+        "variables": variables,
+        "extensions": {"headers": {"Accept-Language": "de-AT"}},
+    }
+    js = """
+    async ([operation, payload]) => {
+      const resp = await fetch('/api/graphql', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept-Language': 'de-AT',
+          'apollographql-client-name': 'web',
+          'x-apollo-operation-name': operation
+        },
+        body: JSON.stringify(payload)
+      });
+      const text = await resp.text();
+      return { status: resp.status, ok: resp.ok, text };
+    }
+    """
+    for attempt in range(2):
+        res = page.evaluate(js, [operation, body])
+        status = int(res.get("status") or 0)
+        if status in (401, 403):
+            if attempt == 0:
+                page.reload(wait_until="domcontentloaded", timeout=25000)
+                page.wait_for_timeout(2500)
+                if not _is_action_account_url(page.url):
+                    raise AuthExpiredError("Action redirected to sign-in; reconnect Action in Connections tab.")
+                continue
+            raise AuthExpiredError(f"Action session expired (HTTP {status}); reconnect Action in Connections tab.")
+        if not res.get("ok"):
+            raise RuntimeError(f"Action GraphQL HTTP {status}: {str(res.get('text') or '')[:200]}")
+
+        data = json.loads(res.get("text") or "{}")
+        if data.get("errors"):
+            err_str = str(data.get("errors"))
+            if _is_action_auth_error(err_str):
+                if attempt == 0:
+                    # Give Gigya / Next.js auth middleware a chance to refresh cookies via a full reload
+                    page.goto(ACTION_START_URL, wait_until="domcontentloaded", timeout=25000)
+                    page.wait_for_timeout(2500)
+                    if not _is_action_account_url(page.url):
+                        raise AuthExpiredError("Action session expired; reconnect Action in Connections tab.")
+                    continue
+                raise AuthExpiredError(f"Action session expired: {err_str[:200]}")
+            raise RuntimeError(f"Action GraphQL error: {data}")
+        if not data.get("data"):
+            raise RuntimeError(f"Action GraphQL error: {data}")
+        return data["data"]
+    raise AuthExpiredError("Action session expired; reconnect Action in Connections tab.")
+
+
+def test_action_session(session_path: str) -> tuple[str, str]:
+    """Verify Action persistent browser session (renewing short-lived cookies via Gigya JS)."""
+    if not os.path.isfile(session_path):
+        return "not_configured", "Not connected"
+    try:
+        with open_store_page(
+            source="action",
+            session_path=session_path,
+            start_url=ACTION_START_URL,
+            is_ready_url=_is_action_account_url,
+            landing_urls=("https://www.action.com", "https://www.action.com/de-at"),
+        ) as page:
+            data = _action_browser_gql(page, "ReceiptList", _LIST_QUERY, {"limit": 1})
+            if not isinstance(data.get("receiptList"), dict):
+                return "error", "Action GraphQL returned unexpected payload"
+        return "ok", "Action persistent browser session valid"
+    except AuthExpiredError as e:
+        return "expired", str(e)
+    except Exception as e:
+        return "error", str(e)[:200]
+
+
+def _poll_action_browser(
     db: PollerDB,
     queue_dir: str,
     session_path: str,
     since: date | None = None,
 ) -> int:
-    if not os.path.isfile(session_path):
-        print(f"[action] Session file not found ({session_path}); skipping. Upload action_state.json in Connections tab.")
-        return 0
+    queued = 0
+    with open_store_page(
+        source="action",
+        session_path=session_path,
+        start_url=ACTION_START_URL,
+        is_ready_url=_is_action_account_url,
+        landing_urls=("https://www.action.com", "https://www.action.com/de-at"),
+    ) as page:
+        offset = ""
+        seen_offsets: set[str] = set()
+        while True:
+            variables: dict[str, Any] = {"limit": 14}
+            if offset:
+                variables["offset"] = offset
+            data = _action_browser_gql(page, "ReceiptList", _LIST_QUERY, variables)
+            rlist = data.get("receiptList") or {}
+            rows = rlist.get("receipts") or []
+            recent = False
+            for row in rows:
+                rid = str(row.get("id") or "").strip()
+                if not rid:
+                    continue
+                dt_raw = str(row.get("dateTime") or row.get("dateTimeFormat") or "")
+                date_str, _ = parse_date_time(dt_raw)
+                if is_before_since(date_str, since):
+                    continue
+                recent = True
+                key = sha256_short(f"action|{rid}")
+                if db.is_seen("action", key):
+                    continue
 
+                detail_data = _action_browser_gql(page, "ReceiptDetails", _DETAIL_QUERY, {"receiptId": rid})
+                record = detail_data.get("receipt") or {}
+                payload = build_action_receipt_payload(record, fallback_datetime=dt_raw)
+                fname = f"{payload['date']}_action_{key}.json"
+                stage_json(queue_dir, "action", fname, payload)
+                db.mark_seen("action", key, fname)
+                queued += 1
+
+            if not recent or not rlist.get("hasNext"):
+                break
+            next_offset = str(rlist.get("offset") or "")
+            if not next_offset or next_offset in seen_offsets or len(seen_offsets) > 50:
+                break
+            seen_offsets.add(next_offset)
+            offset = next_offset
+
+    return queued
+
+
+def _poll_action_http(
+    db: PollerDB,
+    queue_dir: str,
+    session_path: str,
+    since: date | None = None,
+) -> int:
     cookies = load_session_cookies(session_path, "action.com")
     if not cookies:
         raise AuthExpiredError("Action session file has no action.com cookies; sign in again.")
@@ -116,22 +267,6 @@ def poll_action(
 
     queued = 0
     with make_http_client(cookies=cookies, timeout=30.0, follow_redirects=False) as client:
-        # Warm up account page first so Action's server can rotate short-lived access cookies via Set-Cookie
-        try:
-            warm = client.get(
-                "https://www.action.com/de-at/mein-action",
-                headers={
-                    "Accept": "text/html,application/xhtml+xml",
-                    "Accept-Language": "de-AT,de;q=0.9",
-                    "User-Agent": base_headers["User-Agent"],
-                },
-                follow_redirects=True,
-            )
-            if warm.cookies:
-                update_session_cookies(session_path, ".action.com", dict(warm.cookies))
-        except Exception:
-            pass
-
         def gql(operation: str, query: str, variables: dict[str, Any]) -> dict[str, Any]:
             headers = dict(base_headers, **{"x-apollo-operation-name": operation})
             body = {
@@ -148,10 +283,7 @@ def poll_action(
             data = resp.json()
             if data.get("errors"):
                 err_str = str(data.get("errors"))
-                if any(
-                    tok in err_str.upper()
-                    for tok in ("USER_LOGGED_OUT", "UNAUTHENTICATED", "INVALID ACCESS", "REFRESH TOKEN")
-                ):
+                if _is_action_auth_error(err_str):
                     raise AuthExpiredError(f"Action session expired: {err_str[:200]}")
                 raise RuntimeError(f"Action GraphQL error: {data}")
             if not data.get("data"):
@@ -198,3 +330,18 @@ def poll_action(
             offset = next_offset
 
     return queued
+
+
+def poll_action(
+    db: PollerDB,
+    queue_dir: str,
+    session_path: str,
+    since: date | None = None,
+) -> int:
+    if not os.path.isfile(session_path):
+        print(f"[action] Session file not found ({session_path}); skipping. Connect Action in Connections tab.")
+        return 0
+
+    if has_browser_runtime():
+        return _poll_action_browser(db, queue_dir, session_path, since=since)
+    return _poll_action_http(db, queue_dir, session_path, since=since)

@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import secrets
+import shutil
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 import uuid
@@ -569,10 +570,44 @@ def _extract_cookies(state: dict[str, Any], domain_suffix: str) -> dict[str, str
     return cookies
 
 
+def _try_poller_browser_test(sessions_dir: str, source: str) -> dict[str, Any] | None:
+    """
+    Delegate dm/Action/OBI live connection tests to `receipt-pollers`'s internal
+    persistent Chromium control endpoint when configured (`POLLERS_API_URL`).
+    Returns the health entry dict on success, or None to fall back to direct HTTP.
+    """
+    base_url = os.environ.get("POLLERS_API_URL", "").strip().rstrip("/")
+    if not base_url:
+        return None
+    try:
+        with httpx.Client(timeout=45.0) as client:
+            resp = client.post(f"{base_url}/test/{source}")
+        if resp.status_code == 200:
+            data = resp.json()
+            if isinstance(data, dict) and data.get("state"):
+                return _record_health(
+                    sessions_dir,
+                    source,
+                    str(data["state"]),
+                    str(data.get("message") or ""),
+                )
+    except Exception:
+        pass
+    return None
+
+
 def test_connection(sessions_dir: str, queue_dir: str, source: str) -> dict[str, Any]:
     """Perform a live lightweight API check for a single connection and persist its health."""
     src = source.strip().lower()
     ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+    if src in BROWSER_STORES:
+        state_file = os.path.join(sessions_dir, BROWSER_STORES[src]["state_file"])
+        if not os.path.isfile(state_file):
+            return _record_health(sessions_dir, src, "not_configured", "Not connected")
+        delegated = _try_poller_browser_test(sessions_dir, src)
+        if delegated is not None:
+            return delegated
 
     try:
         if src == "lidl":
@@ -842,6 +877,14 @@ def disconnect_source(sessions_dir: str, source: str) -> bool:
         if os.path.isfile(p):
             try:
                 os.remove(p)
+                removed = True
+            except OSError:
+                pass
+    if src in BROWSER_STORES:
+        prof_dir = os.path.join(sessions_dir, "browser_profiles", src)
+        if os.path.isdir(prof_dir):
+            try:
+                shutil.rmtree(prof_dir, ignore_errors=True)
                 removed = True
             except OSError:
                 pass

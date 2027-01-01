@@ -163,7 +163,15 @@ async function probeStoreAuthenticated(tabId, source) {
           if (!r.ok) return { ready: false };
           const data = await r.json();
           if (data && data.data && data.data.receiptList && Array.isArray(data.data.receiptList.receipts)) {
-            return { ready: true };
+            const ls = [];
+            try {
+              for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                const v = localStorage.getItem(k);
+                if (k && v) ls.push({ name: k, value: v });
+              }
+            } catch (_) {}
+            return { ready: true, localStorage: ls };
           }
           return { ready: false };
         }
@@ -178,7 +186,15 @@ async function probeStoreAuthenticated(tabId, source) {
             headers: { Accept: t, 'Content-Type': t, 'X-Obi-Locale': 'de-AT' },
           });
           if (!r.ok) return { ready: false };
-          return { ready: true };
+          const ls = [];
+          try {
+            for (let i = 0; i < localStorage.length; i++) {
+              const k = localStorage.key(i);
+              const v = localStorage.getItem(k);
+              if (k && v) ls.push({ name: k, value: v });
+            }
+          } catch (_) {}
+          return { ready: true, localStorage: ls };
         }
       } catch (_) {}
       return { ready: false };
@@ -222,25 +238,44 @@ async function checkBrowserStoreTab(tabId) {
 
   flow.finishing = true;
   try {
-    const domains = flow.source === 'dm' ? ['dm.at', 'dm.de', 'dmtech.com'] : [cfg.cookieDomain];
+    const domainMap = {
+      dm: ['dm.at', 'dm.de', 'dmtech.com'],
+      action: ['action.com', 'gigya.com'],
+      obi: ['obi.at'],
+    };
+    const domains = domainMap[flow.source] || [cfg.cookieDomain];
     const cookieLists = await Promise.all(domains.map((d) => chrome.cookies.getAll({ domain: d })));
     const rawCookies = cookieLists.flat();
-    const cookies = rawCookies.map((c) => ({
-      name: c.name,
-      value: c.value,
-      domain: c.domain,
-      path: c.path || '/',
-      secure: Boolean(c.secure),
-      httpOnly: Boolean(c.httpOnly),
-    }));
+    const mapSameSite = (ss) => {
+      if (ss === 'no_restriction') return 'None';
+      if (ss === 'strict') return 'Strict';
+      return 'Lax';
+    };
+    const cookies = rawCookies.map((c) => {
+      const sameSite = mapSameSite(c.sameSite);
+      const out = {
+        name: c.name,
+        value: c.value,
+        domain: c.domain,
+        path: c.path || '/',
+        secure: sameSite === 'None' ? true : Boolean(c.secure),
+        httpOnly: Boolean(c.httpOnly),
+        sameSite,
+      };
+      if (typeof c.expirationDate === 'number' && c.expirationDate > 0) {
+        out.expires = c.expirationDate;
+      }
+      return out;
+    });
 
     const origins = [];
     if (probe.localStorage && probe.localStorage.length > 0) {
       origins.push({ origin: parsedUrl.origin, localStorage: probe.localStorage });
     }
     const payload = { cookies, origins };
-    if (probe.dm_access_token) {
-      payload.dm_access_token = probe.dm_access_token;
+    const capturedToken = flow.dm_access_token || probe.dm_access_token;
+    if (capturedToken) {
+      payload.dm_access_token = capturedToken;
     }
 
     const resp = await fetch(`${flow.origin}/connections/api/session/${flow.source}`, {
@@ -260,6 +295,27 @@ async function checkBrowserStoreTab(tabId) {
       source: flow.source,
       error: String(err.message || err),
     });
+  }
+}
+
+// Capture the exact Authorization: Bearer header sent by dm's own JS at Chrome's network layer
+// (works even when DmAuthenticationApi uses a cached fetch closure or XMLHttpRequest).
+if (chrome.webRequest && chrome.webRequest.onBeforeSendHeaders) {
+  const onDmHeaders = (details) => {
+    const flow = activeFlows.get(details.tabId);
+    if (!flow || flow.source !== 'dm') return;
+    const auth = (details.requestHeaders || []).find(
+      (h) => h.name && h.name.toLowerCase() === 'authorization'
+    );
+    if (auth && auth.value && auth.value.toLowerCase().startsWith('bearer ')) {
+      flow.dm_access_token = auth.value.slice(7).trim();
+    }
+  };
+  const dmFilter = { urls: ['https://*.services.dmtech.com/*', 'https://*.dm.at/*', 'https://*.dm.de/*'] };
+  try {
+    chrome.webRequest.onBeforeSendHeaders.addListener(onDmHeaders, dmFilter, ['requestHeaders', 'extraHeaders']);
+  } catch (_) {
+    chrome.webRequest.onBeforeSendHeaders.addListener(onDmHeaders, dmFilter, ['requestHeaders']);
   }
 }
 

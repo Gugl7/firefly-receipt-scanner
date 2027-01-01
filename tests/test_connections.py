@@ -50,13 +50,18 @@ def test_connections_status_and_browser_session():
         except ValueError:
             pass
 
-        # Save valid Playwright session JSON
+        # Save valid Playwright session JSON + simulated persistent browser profile dir
         save_browser_session(sdir, "dm", json.dumps({"cookies": [{"name": "sid"}], "origins": []}).encode("utf-8"))
+        prof_dir = os.path.join(sdir, "browser_profiles", "dm")
+        os.makedirs(prof_dir, exist_ok=True)
+        with open(os.path.join(prof_dir, ".seed_stamp"), "w") as f:
+            f.write("abc")
         cards_after = get_connections_status(sdir, qdir)
         assert next(c for c in cards_after if c["id"] == "dm")["connected"] is True
 
-        # Disconnect
+        # Disconnect removes both state JSON and persistent Chromium profile
         assert disconnect_source(sdir, "dm") is True
+        assert not os.path.exists(prof_dir)
         cards_disc = get_connections_status(sdir, qdir)
         assert next(c for c in cards_disc if c["id"] == "dm")["connected"] is False
 

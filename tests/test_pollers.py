@@ -15,6 +15,7 @@ for mod in ["httpx"]:
 
 from app.queue_inbox import load_queued_json_receipt, summarize_queue
 from pollers.action_poller import build_action_receipt_payload
+from pollers.browser_session import normalize_playwright_cookie
 from pollers.common import PollerDB, stage_json
 from pollers.dm_poller import filter_dm_store_receipts
 from pollers.joe_poller import parse_webdav_propfind
@@ -202,6 +203,29 @@ def test_joe_webdav_propfind_parser():
     print("Nextcloud WebDAV PROPFIND parser tests passed!")
 
 
+def test_normalize_playwright_cookie():
+    print("Testing Playwright cookie normalization...")
+    c = normalize_playwright_cookie(
+        {
+            "name": "KEYCLOAK_IDENTITY",
+            "value": "abc",
+            "domain": "signin.dm.at",
+            "path": "/auth/",
+            "sameSite": "no_restriction",
+            "secure": False,
+            "httpOnly": True,
+            "expirationDate": 1800000000.5,
+        }
+    )
+    assert c is not None
+    assert c["sameSite"] == "None"
+    assert c["secure"] is True  # SameSite=None requires Secure=True in Chromium
+    assert c["httpOnly"] is True
+    assert c["expires"] == 1800000000.5
+    assert normalize_playwright_cookie({"name": "", "domain": "dm.at"}) is None
+    print("Playwright cookie normalization test passed!")
+
+
 if __name__ == "__main__":
     test_dm_store_filter()
     test_action_payload()
@@ -209,4 +233,5 @@ if __name__ == "__main__":
     test_revolut_payload()
     test_poller_db_and_queue_json_roundtrip()
     test_joe_webdav_propfind_parser()
+    test_normalize_playwright_cookie()
     print("\nAll poller unit tests passed successfully!")
