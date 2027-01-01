@@ -113,6 +113,7 @@ def ensure_firefly_asset_account(account_name: str) -> bool:
     payload = {
         "name": clean_name,
         "type": "asset",
+        "account_role": "defaultAsset",
     }
     try:
         response = requests.post(url, headers=headers, json=payload, timeout=TIMEOUT)
@@ -120,11 +121,10 @@ def ensure_firefly_asset_account(account_name: str) -> bool:
             print(f"Created new asset account in Firefly III: {clean_name}")
             return True
         elif response.status_code == 422:
-            # Might already exist or validation warning
-            print(f"Asset account '{clean_name}' creation returned 422 (may already exist).")
-            return True
+            print(f"Asset account '{clean_name}' creation returned 422: {response.text[:300]}")
+            return False
         else:
-            print(f"Failed to create asset account '{clean_name}': {response.status_code} {response.text}")
+            print(f"Failed to create asset account '{clean_name}': {response.status_code} {response.text[:300]}")
             return False
     except Exception as e:
         print(f"Error ensuring asset account '{clean_name}': {e}")
