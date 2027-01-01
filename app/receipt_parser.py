@@ -133,10 +133,10 @@ _LOYALTY_CARD_LINE = re.compile(
     re.IGNORECASE,
 )
 _CARD_LAST4_PATTERNS = [
-    # 1. Explicit masked card numbers first (e.g. XXXXXXXXXXXX9940, **** 5678, ••••1234, ...1234)
-    re.compile(r"(?:\*{3,}|[xX]{3,}|•{3,}|\.{3,})[ \t]*(\d{4})\b"),
+    # 1. Explicit masked card numbers first (e.g. XXXXXXXXXXXX9940, ############9940, **** 5678, ••••1234, ...1234)
+    re.compile(r"(?:\*{3,}|[xX]{3,}|#{3,}|•{3,}|\.{3,})[ \t]*(\d{4})\b"),
     # 2. Labeled payment card numbers (require real mask chars, never plain spaces/single dot like "Fil.Nr. 0554")
-    re.compile(r"\b(?:pan|karte|card|account)[ \t]*[:#]?[ \t]*(?:[*xX•]{2,}|\.{3,})[ \t]*(\d{4})\b", re.IGNORECASE),
+    re.compile(r"\b(?:pan|karte|card|account)[ \t]*[:#]?[ \t]*(?:[*xX#•]{2,}|\.{3,})[ \t]*(\d{4})\b", re.IGNORECASE),
 ]
 _ATM_KEYWORDS = re.compile(
     r"\b(?:barabhebung|geldautomat|atm\s+withdrawal|cash\s+withdrawal)\b",
@@ -373,7 +373,7 @@ def _strip_loyalty_lines(text: str) -> str:
         if skip_next:
             skip_next = False
             # Skip immediately following line if it's just a masked loyalty card number
-            if re.search(r"(?:\*{3,}|[xX]{3,}|•{3,}|\.{3,})[ \t]*\d{4}\b", line):
+            if re.search(r"(?:\*{3,}|[xX]{3,}|#{3,}|•{3,}|\.{3,})[ \t]*\d{4}\b", line):
                 continue
         kept.append(line)
     return "\n".join(kept)

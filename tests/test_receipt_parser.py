@@ -159,6 +159,26 @@ def test_inline_bar_and_tolerant_dates():
     assert dm_parsed["payment_method"] == "card", f"Got {dm_parsed}"
     assert dm_parsed["card_last_four"] == "9940", f"Got {dm_parsed}"
 
+    # Real PENNY receipt with '#' masked PAN: "Nr. ############9940 0001"
+    penny_ocr = """
+    Gegeben MC 34.44
+    Datum: 11.11.2026
+    Uhrzeit: 18:04:58 Uhr
+    Contactless
+    Debit Mastercard
+    Nr. ############9940 0001
+    Betrag EUR 34,44
+    PENNY GmbH
+    1100 WIEN
+    """
+    penny_parsed = parse_receipt_text(penny_ocr, log_trace=True)
+    assert penny_parsed["store_name"] == "PENNY", f"Got {penny_parsed}"
+    assert penny_parsed["amount"] == 34.44, f"Got {penny_parsed}"
+    assert penny_parsed["date"] == "2026-11-11", f"Got {penny_parsed}"
+    assert penny_parsed["time"] == "18:04", f"Got {penny_parsed}"
+    assert penny_parsed["payment_method"] == "card", f"Got {penny_parsed}"
+    assert penny_parsed["card_last_four"] == "9940", f"Got {penny_parsed}"
+
     print("Inline Bar and tolerant date tests passed!")
 
 
