@@ -681,10 +681,19 @@
 
         container.innerHTML = splitterItems.map((item, idx) => {
             const alloc = computeItemAllocation(item, splitCount);
-            const previewParts = alloc
-                .map((v, sIdx) => Math.abs(v) >= 0.005 ? `<span style="color:${splits[sIdx].color};font-weight:600">#${sIdx + 1}: ${v.toFixed(2)}</span>` : null)
-                .filter(Boolean)
-                .join(' · ');
+            const activeSplits = alloc
+                .map((v, sIdx) => ({ sIdx, v }))
+                .filter(entry => Math.abs(entry.v) >= 0.005);
+            const isSharedAcrossSplits = activeSplits.length > 1;
+            const accentColor = isSharedAcrossSplits
+                ? '#7c3aed'
+                : (activeSplits.length === 1 && splits[activeSplits[0].sIdx]
+                    ? splits[activeSplits[0].sIdx].color
+                    : '#94a3b8');
+
+            const previewParts = activeSplits
+                .map(({ sIdx, v }) => `<span class="item-alloc-chip" style="color:${splits[sIdx].color};border-color:${splits[sIdx].color}44;background:${splits[sIdx].color}12;">#${sIdx + 1} ${escapeHtmlAttr(splits[sIdx].label)}: ${v.toFixed(2)}</span>`)
+                .join('');
 
             const splitPills = splits.map((sp, sIdx) => {
                 const isSelected = item.mode === 'equal'
@@ -707,8 +716,9 @@
             const customLabel = !knownKeys.includes(fracKey) ? fracKey : '';
 
             return `
-                <div class="item-split-row">
+                <div class="item-split-row ${isSharedAcrossSplits ? 'item-split-shared' : ''}" style="border-left-color:${accentColor};">
                     <div class="item-split-main">
+                        <span class="item-index-badge" title="Item #${idx + 1}">${idx + 1}</span>
                         <input type="text" class="item-name-input" value="${escapeHtmlAttr(item.name)}" onchange="updateItemName(${idx}, this.value)" title="Item name">
                         <input type="number" step="0.01" class="item-price-input" value="${(parseFloat(item.price) || 0).toFixed(2)}" onchange="updateItemPrice(${idx}, this.value)" title="Item price">
                         <button type="button" class="btn-remove-split" onclick="removeItemRow(${idx})" title="Remove item">✕</button>
@@ -734,7 +744,10 @@
                             </select>
                         </div>
                     </div>
-                    <div class="item-alloc-preview">→ ${previewParts || 'Unassigned'}</div>
+                    <div class="item-alloc-preview">
+                        <span class="item-alloc-arrow">${isSharedAcrossSplits ? '✂️ Split:' : '→'}</span>
+                        ${previewParts || '<span class="item-alloc-unassigned">Unassigned</span>'}
+                    </div>
                 </div>
             `;
         }).join('');

@@ -852,43 +852,74 @@ input:focus, select:focus, textarea:focus {
 .item-splitter-rows {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 12px;
 }
 
 .item-split-row {
     background: #ffffff;
-    border: 1px solid #e2e8f0;
-    border-radius: 6px;
-    padding: 8px 10px;
+    border: 1.5px solid #cbd5e1;
+    border-left: 4px solid #2563eb;
+    border-radius: 8px;
+    padding: 10px 12px;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+}
+
+.item-split-row:nth-child(even) {
+    background: #f8fafc;
+}
+
+.item-split-row.item-split-shared {
+    background: #faf5ff;
+    border-color: #d8b4fe;
 }
 
 .item-split-main {
     display: flex;
     align-items: center;
     gap: 8px;
+    padding-bottom: 7px;
+    border-bottom: 1px solid #e2e8f0;
+}
+
+.item-index-badge {
+    min-width: 22px;
+    height: 22px;
+    padding: 0 5px;
+    border-radius: 6px;
+    background: #e2e8f0;
+    color: #334155;
+    font-size: 11px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
 }
 
 .item-name-input {
     flex: 1;
     min-width: 120px;
-    padding: 5px 8px;
-    border: 1px solid #e2e8f0;
+    padding: 6px 9px;
+    border: 1px solid #cbd5e1;
     border-radius: 5px;
+    background: #ffffff;
     font-size: 13px;
-    font-weight: 500;
-    color: #1e293b;
+    font-weight: 600;
+    color: #0f172a;
 }
 
 .item-price-input {
-    width: 82px;
-    padding: 5px 8px;
+    width: 84px;
+    padding: 6px 8px;
     border: 1px solid #cbd5e1;
     border-radius: 5px;
+    background: #ffffff;
     font-size: 13px;
-    font-weight: 600;
+    font-weight: 700;
+    color: #0f172a;
     text-align: right;
 }
 
@@ -951,8 +982,32 @@ input:focus, select:focus, textarea:focus {
 }
 
 .item-alloc-preview {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding-top: 6px;
+    border-top: 1px dashed #e2e8f0;
     font-size: 11px;
     color: #64748b;
+}
+
+.item-alloc-arrow {
+    font-weight: 700;
+    color: #475569;
+}
+
+.item-alloc-chip {
+    padding: 2px 7px;
+    border-radius: 10px;
+    border: 1px solid #cbd5e1;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.item-alloc-unassigned {
+    color: #94a3b8;
+    font-style: italic;
 }
 
  
