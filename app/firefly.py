@@ -410,6 +410,10 @@ def create_firefly_transaction(
             "tags": tags if tags is not None else ["automated"],
         }
 
+    raw_notes = getattr(receipt, "notes", None)
+    if raw_notes and str(raw_notes).strip():
+        tx_data["notes"] = str(raw_notes).strip()
+
     payload = {"transactions": [tx_data]}
 
     try:

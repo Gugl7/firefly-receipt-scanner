@@ -76,6 +76,7 @@ class ReceiptModel(BaseModel):
     splits: list[PaymentSplit] = []
     transaction_type: str = "withdrawal"
     destination_account: str | None = None
+    notes: str | None = None
 
     @_validator_store
     @classmethod

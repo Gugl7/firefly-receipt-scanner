@@ -102,6 +102,11 @@
         <label for="description">Description:</label>
         <input type="text" id="description" name="description" value="{{ extracted_data.description }}" required>
     </div>
+
+    <div class="form-group">
+        <label for="notes">Notes (optional, saved in Firefly III):</label>
+        <textarea id="notes" name="notes" rows="{% if extracted_data.notes or (extracted_data.ocr_text and not extracted_data.image_base64) %}6{% else %}2{% endif %}" placeholder="Optional transaction notes or item breakdown...">{{ extracted_data.notes or (extracted_data.ocr_text if not extracted_data.image_base64 else '') }}</textarea>
+    </div>
     
     <div class="form-group">
         <label for="category">Category (optional):</label>

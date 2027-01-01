@@ -163,6 +163,7 @@ def test_poller_db_and_queue_json_roundtrip():
         assert loaded["available_categories"] == ["Groceries"]
         assert loaded["image_base64"] == ""
         assert "Action · Wien" in loaded["ocr_text"]
+        assert "Action · Wien" in loaded["notes"]
     print("PollerDB and queue JSON roundtrip tests passed!")
 
 

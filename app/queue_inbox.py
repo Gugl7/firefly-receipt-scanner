@@ -63,6 +63,7 @@ def load_queued_json_receipt(
         "original_filename": orig_fname,
         "is_pdf": False,
         "ocr_text": ocr_text,
+        "notes": str(data.get("notes") or (ocr_text if not image_b64 else "")),
         "transaction_type": str(data.get("transaction_type") or "withdrawal").strip().lower(),
         "destination_account": str(data.get("destination_account") or "").strip(),
         "source_account": str(data.get("source_account") or "").strip(),

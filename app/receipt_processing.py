@@ -1338,6 +1338,13 @@ async def create_transaction_from_data(
         else None
     )
 
+    raw_notes = receipt_data.get("notes")
+    clean_notes = str(raw_notes).strip() if raw_notes and str(raw_notes).strip() else None
+    if not clean_notes and not image_bytes:
+        fallback_ocr = receipt_data.get("ocr_text")
+        if fallback_ocr and str(fallback_ocr).strip():
+            clean_notes = str(fallback_ocr).strip()
+
     # Create a ReceiptModel object from the data
     receipt = ReceiptModel(
         date=receipt_data["date"],
@@ -1349,6 +1356,7 @@ async def create_transaction_from_data(
         budget=clean_budget,
         transaction_type=tx_type,
         destination_account=dest_account or None,
+        notes=clean_notes,
     )
 
     # Check if this is a split payment across multiple accounts / friend transfer
@@ -1400,6 +1408,7 @@ async def create_transaction_from_data(
                     budget=None,
                     transaction_type="transfer",
                     destination_account=dest_friend,
+                    notes=clean_notes,
                 )
                 try:
                     tx_res = create_firefly_transaction(
@@ -1441,6 +1450,7 @@ async def create_transaction_from_data(
                     category=sp_cat,
                     budget=clean_budget,
                     transaction_type="withdrawal",
+                    notes=clean_notes,
                 )
                 try:
                     tx_res = create_firefly_transaction(
