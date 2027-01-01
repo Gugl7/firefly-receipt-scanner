@@ -129,7 +129,15 @@ def poll_action(
             resp.raise_for_status()
             update_session_cookies(session_path, ".action.com", dict(resp.cookies))
             data = resp.json()
-            if data.get("errors") or not data.get("data"):
+            if data.get("errors"):
+                err_str = str(data.get("errors"))
+                if any(
+                    tok in err_str.upper()
+                    for tok in ("USER_LOGGED_OUT", "UNAUTHENTICATED", "INVALID ACCESS", "REFRESH TOKEN")
+                ):
+                    raise AuthExpiredError(f"Action session expired: {err_str[:200]}")
+                raise RuntimeError(f"Action GraphQL error: {data}")
+            if not data.get("data"):
                 raise RuntimeError(f"Action GraphQL error: {data}")
             return data["data"]
 

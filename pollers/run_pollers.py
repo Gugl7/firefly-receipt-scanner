@@ -70,6 +70,27 @@ def _html_to_plain_text(html_str: str) -> str:
     return "\n".join(ln for ln in lines if ln).strip()
 
 
+def _write_connection_health(sessions_dir: str, source: str, state: str, message: str) -> None:
+    """Persist poller health status so the web UI Connections tab reflects real live state."""
+    from datetime import datetime, timezone
+
+    path = os.path.join(sessions_dir, ".connection_health.json")
+    health = _read_json_file(path)
+    health[source] = {
+        "state": state,
+        "message": message,
+        "checked_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+    }
+    try:
+        os.makedirs(sessions_dir, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(health, f, indent=2)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
 def _poll_lidl(db: PollerDB, queue_dir: str, sessions_dir: str, since: date | None = None) -> int:
     token_data = _read_json_file(os.path.join(sessions_dir, "lidl_token.json"))
     refresh_token = (
@@ -206,12 +227,14 @@ def run_once(only_sources: list[str] | None = None) -> int:
 
             # Successful poll clears any prior auth-expired alert for this source
             db.clear_auth_alert(source)
+            _write_connection_health(sessions_dir, source, "ok", f"Last poll OK ({n} new)")
             if n > 0:
                 print(f"[{source}] Queued {n} new receipt(s).")
                 queued_by_source[source] = n
             total_queued += n
         except AuthExpiredError as e:
             print(f"[{source}] AUTH EXPIRED: {e}")
+            _write_connection_health(sessions_dir, source, "expired", str(e)[:200])
             if webhook_url and not db.is_auth_alerted(source):
                 from datetime import datetime, timezone
 
@@ -229,6 +252,7 @@ def run_once(only_sources: list[str] | None = None) -> int:
                     db.mark_auth_alerted(source)
         except Exception as e:
             print(f"[{source}] Error during poll: {e}")
+            _write_connection_health(sessions_dir, source, "error", str(e)[:200])
 
     if total_queued > 0 and webhook_url:
         from datetime import datetime, timezone

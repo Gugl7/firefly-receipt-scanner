@@ -127,19 +127,30 @@
     </div>
     {% endif %}
 
-    <div id="connector-status-banner" style="background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.3); border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; font-size: 0.88em;">
-        🔌 <strong>1-Click Auto-Login Connector:</strong> Load the included <code>browser-extension/</code> folder once in Chrome/Brave/Edge (<code>chrome://extensions</code> → Developer mode → <em>Load unpacked</em>) so clicking <strong>Connect</strong> opens login and returns automatically with your token saved.
+    <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px;">
+        <div id="connector-status-banner" style="flex: 1; background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.3); border-radius: 8px; padding: 10px 14px; font-size: 0.88em;">
+            🔌 <strong>1-Click Auto-Login Connector:</strong> Load the included <code>browser-extension/</code> folder once in Chrome/Brave/Edge (<code>chrome://extensions</code> → Developer mode → <em>Load unpacked</em>) so clicking <strong>Connect</strong> opens login and returns automatically with your token saved.
+        </div>
+        <form action="/connections/test-all" method="post" onsubmit="showLoading()" style="margin: 0;">
+            <button type="submit" class="btn" style="padding: 9px 14px; margin: 0; font-size: 0.88em;">🔍 Test All Connections</button>
+        </form>
     </div>
 
     <div id="connector-live-msg" style="display: none; border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; font-size: 0.9em;"></div>
 
     {% for conn in connections or [] %}
-    <div style="border: 1px solid rgba(148, 163, 184, 0.35); border-radius: 10px; padding: 14px 16px; margin-bottom: 14px;">
+    <div style="border: 1px solid {% if conn.health_state == 'expired' %}rgba(239, 68, 68, 0.55){% elif conn.health_state == 'error' %}rgba(245, 158, 11, 0.55){% else %}rgba(148, 163, 184, 0.35){% endif %}; border-radius: 10px; padding: 14px 16px; margin-bottom: 14px;">
         <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap;">
             <div>
                 <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                     <strong>{{ conn.title }}</strong>
-                    {% if conn.connected %}
+                    {% if conn.connected and conn.health_state == 'expired' %}
+                    <span style="background: rgba(239, 68, 68, 0.16); color: #b91c1c; padding: 2px 8px; border-radius: 999px; font-size: 0.78em; font-weight: 600;">Expired — Reconnect</span>
+                    {% elif conn.connected and conn.health_state == 'error' %}
+                    <span style="background: rgba(245, 158, 11, 0.18); color: #b45309; padding: 2px 8px; border-radius: 999px; font-size: 0.78em; font-weight: 600;">Error</span>
+                    {% elif conn.connected and conn.health_state == 'ok' %}
+                    <span style="background: rgba(34, 197, 94, 0.18); color: #15803d; padding: 2px 8px; border-radius: 999px; font-size: 0.78em; font-weight: 600;">Verified OK</span>
+                    {% elif conn.connected %}
                     <span style="background: rgba(34, 197, 94, 0.15); color: #15803d; padding: 2px 8px; border-radius: 999px; font-size: 0.78em; font-weight: 600;">Connected</span>
                     {% else %}
                     <span style="background: rgba(148, 163, 184, 0.2); padding: 2px 8px; border-radius: 999px; font-size: 0.78em;">Not connected</span>
@@ -153,13 +164,25 @@
                 </div>
                 <div style="font-size: 0.88em; opacity: 0.8; margin-top: 3px;">{{ conn.subtitle }}</div>
                 <div style="font-size: 0.82em; opacity: 0.7; margin-top: 2px;">{{ conn.detail }}</div>
+                {% if conn.health_message %}
+                <div style="font-size: 0.8em; margin-top: 4px; color: {% if conn.health_state == 'expired' %}#b91c1c{% elif conn.health_state == 'error' %}#b45309{% else %}#15803d{% endif %};">
+                    {{ conn.health_message }}{% if conn.health_checked_at %} ({{ conn.health_checked_at }}){% endif %}
+                </div>
+                {% endif %}
             </div>
 
-            {% if conn.connected and conn.auth_type != 'drop_folder' %}
-            <form action="/connections/{{ conn.id }}/disconnect" method="post" style="margin: 0;">
-                <button type="submit" style="background: transparent; border: 1px solid rgba(239, 68, 68, 0.45); color: #b91c1c; border-radius: 6px; padding: 5px 10px; font-size: 0.82em; cursor: pointer;">Disconnect</button>
-            </form>
-            {% endif %}
+            <div style="display: flex; gap: 6px; align-items: center;">
+                {% if conn.connected %}
+                <form action="/connections/{{ conn.id }}/test" method="post" onsubmit="showLoading()" style="margin: 0;">
+                    <button type="submit" style="background: transparent; border: 1px solid rgba(59, 130, 246, 0.45); color: #1d4ed8; border-radius: 6px; padding: 5px 10px; font-size: 0.82em; cursor: pointer;">Test</button>
+                </form>
+                {% endif %}
+                {% if conn.connected and conn.auth_type != 'drop_folder' %}
+                <form action="/connections/{{ conn.id }}/disconnect" method="post" style="margin: 0;">
+                    <button type="submit" style="background: transparent; border: 1px solid rgba(239, 68, 68, 0.45); color: #b91c1c; border-radius: 6px; padding: 5px 10px; font-size: 0.82em; cursor: pointer;">Disconnect</button>
+                </form>
+                {% endif %}
+            </div>
         </div>
 
         <div style="margin-top: 12px;">

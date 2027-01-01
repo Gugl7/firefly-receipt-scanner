@@ -37,6 +37,8 @@ from .connections import (
     select_revolut_account,
     start_lidl_oauth,
     start_revolut_auth,
+    test_all_connections,
+    test_connection,
 )
 from .csv_processor import parse_csv_transactions
 from .firefly import (
@@ -337,6 +339,47 @@ async def connections_revolut_select(
         )
     except Exception as e:
         return _render_upload_page(request, error_message=str(e), active_tab="connections")
+
+
+@app.post("/connections/test-all", response_class=HTMLResponse)
+async def connections_test_all(request: Request):
+    settings = get_settings()
+    sessions_dir = getattr(settings, "pollers_sessions_dir", "/data/sessions")
+    queue_dir = getattr(settings, "receipt_queue_dir", "")
+    results = test_all_connections(sessions_dir, queue_dir)
+    ok_cnt = sum(1 for r in results.values() if r.get("state") == "ok")
+    exp_cnt = sum(1 for r in results.values() if r.get("state") == "expired")
+    err_cnt = sum(1 for r in results.values() if r.get("state") == "error")
+    summary = f"Connection check finished: {ok_cnt} OK"
+    if exp_cnt:
+        summary += f", {exp_cnt} expired"
+    if err_cnt:
+        summary += f", {err_cnt} error(s)"
+    return _render_upload_page(
+        request,
+        success_message=summary if (exp_cnt == 0 and err_cnt == 0) else None,
+        error_message=summary if (exp_cnt > 0 or err_cnt > 0) else None,
+        active_tab="connections",
+    )
+
+
+@app.post("/connections/{source}/test", response_class=HTMLResponse)
+async def connections_test_one(request: Request, source: str):
+    settings = get_settings()
+    sessions_dir = getattr(settings, "pollers_sessions_dir", "/data/sessions")
+    queue_dir = getattr(settings, "receipt_queue_dir", "")
+    res = test_connection(sessions_dir, queue_dir, source)
+    if res.get("state") == "ok":
+        return _render_upload_page(
+            request,
+            success_message=f"{source}: {res.get('message')}",
+            active_tab="connections",
+        )
+    return _render_upload_page(
+        request,
+        error_message=f"{source}: {res.get('message')}",
+        active_tab="connections",
+    )
 
 
 @app.post("/connections/{source}/disconnect", response_class=HTMLResponse)

@@ -21,6 +21,7 @@ from app.connections import (
     save_browser_session,
     select_revolut_account,
     start_lidl_oauth,
+    test_connection,
 )
 
 
@@ -102,7 +103,53 @@ def test_lidl_oauth_flow_and_revolut_select():
     print("Lidl OAuth and Revolut selection tests passed!")
 
 
+def test_live_connection_check_and_health_badges():
+    print("Testing test_connection live checks and persisted health badges...")
+    with tempfile.TemporaryDirectory() as root:
+        sdir = os.path.join(root, "sessions")
+        qdir = os.path.join(root, "queue")
+
+        # Save Action + dm sessions
+        save_browser_session(sdir, "action", json.dumps({"cookies": [{"name": "sid", "value": "x", "domain": ".action.com"}]}).encode())
+        save_browser_session(sdir, "dm", json.dumps({"cookies": [{"name": "sid", "value": "x", "domain": ".dm.at"}]}).encode())
+
+        # Action returns USER_LOGGED_OUT -> marked expired
+        mock_action_resp = MagicMock()
+        mock_action_resp.status_code = 200
+        mock_action_resp.json.return_value = {
+            "errors": [{"message": "Invalid access or refresh token", "extensions": {"code": "USER_LOGGED_OUT"}}],
+            "data": None,
+        }
+        mock_client = MagicMock()
+        mock_client.__enter__.return_value = mock_client
+        mock_client.post.return_value = mock_action_resp
+
+        with patch("app.connections.httpx.Client", return_value=mock_client):
+            res = test_connection(sdir, qdir, "action")
+            assert res["state"] == "expired", f"Got {res}"
+
+        # dm returns 200 -> marked ok
+        mock_dm_resp = MagicMock()
+        mock_dm_resp.status_code = 200
+        mock_client.get.return_value = mock_dm_resp
+        with patch("app.connections.httpx.Client", return_value=mock_client):
+            res_dm = test_connection(sdir, qdir, "dm")
+            assert res_dm["state"] == "ok", f"Got {res_dm}"
+
+        cards = {c["id"]: c for c in get_connections_status(sdir, qdir)}
+        assert cards["action"]["health_state"] == "expired"
+        assert cards["dm"]["health_state"] == "ok"
+
+        # Re-saving Action session clears expired health badge
+        save_browser_session(sdir, "action", json.dumps({"cookies": [{"name": "sid", "value": "new", "domain": ".action.com"}]}).encode())
+        cards2 = {c["id"]: c for c in get_connections_status(sdir, qdir)}
+        assert cards2["action"]["health_state"] == ""
+
+    print("Live connection check & health badge tests passed!")
+
+
 if __name__ == "__main__":
     test_connections_status_and_browser_session()
     test_lidl_oauth_flow_and_revolut_select()
+    test_live_connection_check_and_health_badges()
     print("\nAll connections tests passed successfully!")

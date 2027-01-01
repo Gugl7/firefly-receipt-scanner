@@ -88,6 +88,20 @@ def get_connections_status(sessions_dir: str, queue_dir: str) -> list[dict[str, 
     by_src = q_summary.get("by_source", {})
 
     # 1. Lidl Plus AT
+    health = _read_json(os.path.join(sessions_dir, ".connection_health.json")) or {}
+
+    def _apply_health(card: dict[str, Any]) -> dict[str, Any]:
+        h = health.get(card["id"])
+        if isinstance(h, dict):
+            card["health_state"] = h.get("state", "")
+            card["health_message"] = h.get("message", "")
+            card["health_checked_at"] = h.get("checked_at", "")
+        else:
+            card["health_state"] = ""
+            card["health_message"] = ""
+            card["health_checked_at"] = ""
+        return card
+
     lidl_path = os.path.join(sessions_dir, "lidl_token.json")
     lidl_data = _read_json(lidl_path)
     lidl_connected = bool(
@@ -180,7 +194,7 @@ def get_connections_status(sessions_dir: str, queue_dir: str) -> list[dict[str, 
         }
     )
 
-    return cards
+    return [_apply_health(c) for c in cards]
 
 
 # --- Lidl Plus PKCE OAuth ---
@@ -264,6 +278,7 @@ def finish_lidl_oauth(sessions_dir: str, callback_input: str) -> dict[str, Any]:
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
     _write_json(os.path.join(sessions_dir, "lidl_token.json"), saved)
+    _clear_health(sessions_dir, "lidl")
     try:
         os.remove(pending_path)
     except OSError:
@@ -289,6 +304,7 @@ def save_browser_session(sessions_dir: str, source: str, raw_bytes: bytes) -> st
 
     out_path = os.path.join(sessions_dir, BROWSER_STORES[src]["state_file"])
     _write_json(out_path, parsed)
+    _clear_health(sessions_dir, src)
     return out_path
 
 
@@ -501,11 +517,193 @@ def select_revolut_account(
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
     _write_json(os.path.join(sessions_dir, "revolut_config.json"), saved)
+    _clear_health(sessions_dir, "revolut")
     try:
         os.remove(pending_path)
     except OSError:
         pass
     return saved
+
+
+def _record_health(sessions_dir: str, source: str, state: str, message: str) -> dict[str, Any]:
+    path = os.path.join(sessions_dir, ".connection_health.json")
+    health = _read_json(path) or {}
+    entry = {
+        "state": state,  # "ok" | "expired" | "error" | "not_configured"
+        "message": message,
+        "checked_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+    }
+    health[source] = entry
+    _write_json(path, health)
+    return entry
+
+
+def _clear_health(sessions_dir: str, source: str) -> None:
+    path = os.path.join(sessions_dir, ".connection_health.json")
+    health = _read_json(path)
+    if health and source in health:
+        health.pop(source, None)
+        _write_json(path, health)
+
+
+def _extract_cookies(state: dict[str, Any], domain_suffix: str) -> dict[str, str]:
+    cookies: dict[str, str] = {}
+    for c in state.get("cookies") or []:
+        dom = str(c.get("domain") or "").lstrip(".").lower()
+        name = str(c.get("name") or "")
+        val = str(c.get("value") or "")
+        if name and (dom == domain_suffix or dom.endswith("." + domain_suffix)):
+            cookies[name] = val
+    return cookies
+
+
+def test_connection(sessions_dir: str, queue_dir: str, source: str) -> dict[str, Any]:
+    """Perform a live lightweight API check for a single connection and persist its health."""
+    src = source.strip().lower()
+    ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+    try:
+        if src == "lidl":
+            lidl_data = _read_json(os.path.join(sessions_dir, "lidl_token.json")) or {}
+            refresh_token = str(lidl_data.get("refresh_token") or os.environ.get("LIDL_REFRESH_TOKEN") or "").strip()
+            if not refresh_token:
+                return _record_health(sessions_dir, src, "not_configured", "Not connected")
+            with httpx.Client(timeout=15.0) as client:
+                resp = client.post(
+                    LIDL_TOKEN_URL,
+                    data={"grant_type": "refresh_token", "refresh_token": refresh_token},
+                    headers={
+                        "Authorization": LIDL_BASIC_AUTH,
+                        "Content-Type": "application/x-www-form-urlencoded",
+                    },
+                )
+            if resp.status_code in (400, 401, 403):
+                return _record_health(sessions_dir, src, "expired", f"Refresh token expired or invalid (HTTP {resp.status_code}). Reconnect Lidl Plus.")
+            if resp.status_code >= 400:
+                return _record_health(sessions_dir, src, "error", f"Lidl auth server returned HTTP {resp.status_code}")
+            return _record_health(sessions_dir, src, "ok", "Lidl Plus token valid")
+
+        if src == "dm":
+            state = _read_json(os.path.join(sessions_dir, "dm_state.json"))
+            if not state:
+                return _record_health(sessions_dir, src, "not_configured", "Not connected")
+            cookies = _extract_cookies(state, "dm.at")
+            bearer = str(state.get("dm_access_token") or "").strip()
+            headers = {
+                "Src": "web",
+                "Accept": "application/json",
+                "Origin": "https://account.dm.at",
+                "Referer": "https://account.dm.at/purchases",
+                "User-Agent": ua,
+            }
+            if bearer:
+                headers["Authorization"] = f"Bearer {bearer}"
+            with httpx.Client(cookies=cookies, timeout=15.0) as client:
+                resp = client.get(
+                    "https://purchasehistory-prod.services.dmtech.com/v1/purchasehistory",
+                    params={"size": "1"},
+                    headers=headers,
+                )
+            if resp.status_code in (401, 403):
+                return _record_health(sessions_dir, src, "expired", f"dm session/token expired (HTTP {resp.status_code}). Click Reconnect dm.")
+            if resp.status_code >= 400:
+                return _record_health(sessions_dir, src, "error", f"dm API returned HTTP {resp.status_code}")
+            return _record_health(sessions_dir, src, "ok", "dm session valid")
+
+        if src == "action":
+            state = _read_json(os.path.join(sessions_dir, "action_state.json"))
+            if not state:
+                return _record_health(sessions_dir, src, "not_configured", "Not connected")
+            cookies = _extract_cookies(state, "action.com")
+            body = {
+                "operationName": "ReceiptList",
+                "query": "query ReceiptList($limit:Int){receiptList(limit:$limit){receipts{id}}}",
+                "variables": {"limit": 1},
+                "extensions": {"headers": {"Accept-Language": "de-AT"}},
+            }
+            headers = {
+                "Content-Type": "application/json",
+                "Accept-Language": "de-AT",
+                "apollographql-client-name": "web",
+                "x-apollo-operation-name": "ReceiptList",
+                "Origin": "https://www.action.com",
+                "Referer": "https://www.action.com/de-at/mein-action",
+                "User-Agent": ua,
+            }
+            with httpx.Client(cookies=cookies, timeout=15.0, follow_redirects=False) as client:
+                resp = client.post("https://www.action.com/api/graphql", json=body, headers=headers)
+            if resp.status_code in (401, 403, 302, 303):
+                return _record_health(sessions_dir, src, "expired", f"Action session expired (HTTP {resp.status_code}). Click Reconnect Action.")
+            if resp.status_code >= 400:
+                return _record_health(sessions_dir, src, "error", f"Action returned HTTP {resp.status_code}")
+            data = resp.json()
+            if data.get("errors"):
+                err_str = str(data["errors"])
+                if any(t in err_str.upper() for t in ("USER_LOGGED_OUT", "UNAUTHENTICATED", "INVALID ACCESS", "REFRESH TOKEN")):
+                    return _record_health(sessions_dir, src, "expired", "Action token expired (USER_LOGGED_OUT). Click Reconnect Action.")
+                return _record_health(sessions_dir, src, "error", f"Action GraphQL error: {err_str[:160]}")
+            return _record_health(sessions_dir, src, "ok", "Action session valid")
+
+        if src == "obi":
+            state = _read_json(os.path.join(sessions_dir, "obi_state.json"))
+            if not state:
+                return _record_health(sessions_dir, src, "not_configured", "Not connected")
+            cookies = _extract_cookies(state, "obi.at")
+            media = "application/vnd.obi.bff.receipts.purchases.v1+json"
+            headers = {
+                "Accept": media,
+                "Content-Type": media,
+                "X-Obi-Locale": "de-AT",
+                "Referer": "https://www.obi.at/heyobi/customer-center/orders/store",
+                "User-Agent": ua,
+            }
+            with httpx.Client(cookies=cookies, timeout=15.0, follow_redirects=False) as client:
+                resp = client.get("https://www.obi.at/api/heyobi/v1/bffs/receipts/purchases", headers=headers)
+            if resp.status_code in (401, 403, 302, 303):
+                return _record_health(sessions_dir, src, "expired", f"OBI session expired (HTTP {resp.status_code}). Click Reconnect OBI.")
+            if resp.status_code >= 400:
+                return _record_health(sessions_dir, src, "error", f"OBI returned HTTP {resp.status_code}")
+            return _record_health(sessions_dir, src, "ok", "OBI session valid")
+
+        if src == "revolut":
+            rev = _read_json(os.path.join(sessions_dir, "revolut_config.json")) or {}
+            app_id = str(rev.get("app_id") or os.environ.get("ENABLE_BANKING_APP_ID") or "").strip()
+            uid = str(rev.get("account_uid") or os.environ.get("ENABLE_BANKING_ACCOUNT_UID") or "").strip()
+            key_path = os.path.join(sessions_dir, "enable_banking_key.pem")
+            if not app_id or not uid or not os.path.isfile(key_path):
+                return _record_health(sessions_dir, src, "not_configured", "Not connected")
+            token = _enable_banking_jwt(app_id, key_path)
+            since_day = (datetime.now(timezone.utc) - timedelta(days=2)).strftime("%Y-%m-%d")
+            with httpx.Client(timeout=15.0) as client:
+                resp = client.get(
+                    f"{ENABLE_BANKING_API}/accounts/{uid}/transactions",
+                    params={"date_from": since_day, "transaction_status": "BOOK"},
+                    headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+                )
+            if resp.status_code in (401, 403, 404):
+                return _record_health(sessions_dir, src, "expired", f"Enable Banking consent expired (HTTP {resp.status_code}). Click Reconnect Revolut.")
+            if resp.status_code >= 400:
+                return _record_health(sessions_dir, src, "error", f"Enable Banking returned HTTP {resp.status_code}")
+            return _record_health(sessions_dir, src, "ok", "Revolut / Enable Banking connection valid")
+
+        if src == "joe":
+            joe_dir = os.path.join(queue_dir, "joe") if queue_dir else "/data/queue/joe"
+            os.makedirs(joe_dir, exist_ok=True)
+            return _record_health(sessions_dir, src, "ok", f"Drop folder ready ({joe_dir})")
+
+        return {"state": "error", "message": f"Unknown source: {source}"}
+    except httpx.TimeoutException:
+        return _record_health(sessions_dir, src, "error", f"Connection to {src} timed out")
+    except Exception as e:
+        return _record_health(sessions_dir, src, "error", str(e)[:200])
+
+
+def test_all_connections(sessions_dir: str, queue_dir: str) -> dict[str, dict[str, Any]]:
+    """Test all configured connections and return per-source health entries."""
+    results: dict[str, dict[str, Any]] = {}
+    for src in ("lidl", "dm", "action", "obi", "revolut", "joe"):
+        results[src] = test_connection(sessions_dir, queue_dir, src)
+    return results
 
 
 def disconnect_source(sessions_dir: str, source: str) -> bool:
@@ -530,4 +728,5 @@ def disconnect_source(sessions_dir: str, source: str) -> bool:
                 removed = True
             except OSError:
                 pass
+    _clear_health(sessions_dir, src)
     return removed
