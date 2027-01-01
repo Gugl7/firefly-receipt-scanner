@@ -16,7 +16,11 @@ for mod in ["fastapi", "google", "google.genai", "httpx"]:
 from PIL import Image
 from app.config import Settings
 from app.models import MultiReceiptModel, ReceiptModel
-from app.receipt_parser import backfill_receipt_from_ocr, parse_receipt_text
+from app.receipt_parser import (
+    backfill_receipt_from_ocr,
+    extract_line_items,
+    parse_receipt_text,
+)
 from app.receipt_processing import (
     build_extraction_prompt,
     clean_schema_for_gemini,
@@ -314,8 +318,93 @@ def test_ocr_skip_llm_regex_only():
         assert res["payment_method"] == "cash"
         assert res["category"] == ""
         assert res["budget"] == ""
+        assert res["line_items"] == [{"name": "Brot", "price": 2.50}], res["line_items"]
 
     print("OCR_SKIP_LLM regex-only tests passed!")
+
+
+def test_extract_line_items():
+    print("Testing deterministic regex line-item extraction on Lidl, dm, Action, and 2-line BILLA receipts...")
+
+    # 1. Lidl receipt with trailing tax letters and Preisvorteil negative discounts
+    lidl_text = """
+    Lidl Osterreich GmbH
+    Davidgasse 47
+    1100 Wien
+    ATU37893801
+    EUR
+    Chivas 12Y Sco. 19,99B
+    Garten Salat 0,94 H
+    Waffeln mit Schokoladenum. 1,99A
+    Farmer Cookies Soft Triple Cho 1,79 A
+    Protein Eis Riegel Cookies 2,99A
+    Steinofenpizza Diavolo 3,69A
+    Preisvorteil -0,05
+    Rindersaftschinken Steakpfeffe 2,59A
+    Preisvorteil -0,50
+    Apfelteiler-0500488 3,99B
+    zu zahlen 37,42
+    Karte 37,42
+    MWST% MWST + Netto Brutto
+    Summe 5,18 32,24 37,42
+    """
+    lidl_items = extract_line_items(lidl_text, total_amount=37.42)
+    assert len(lidl_items) == 8, f"Expected 8 Lidl items, got {lidl_items}"
+    assert round(sum(i["price"] for i in lidl_items), 2) == 37.42, lidl_items
+    assert lidl_items[0] == {"name": "Chivas 12Y Sco.", "price": 19.99}
+    assert lidl_items[5]["price"] == 3.64  # 3.69 - 0.05 Preisvorteil folded in
+    assert lidl_items[6]["price"] == 2.09  # 2.59 - 0.50 Preisvorteil folded in
+
+    # 2. dm digital eBon with numeric tax codes (1 / 9)
+    dm_text = """
+    SCO
+    28.10.2026 17:59 0199/2 126019/11 1541
+    EUR
+    Denkmit Farb&Schmutzfangtücher 2,45 1
+    Dontodent MundsprayCo.Fr. 15ml 1,25 1
+    Denkmit Bilds. Reinigungst. 1,95 1
+    Mivolis Panthenol-Salbe 75ml 3,95 1
+    Denkmit Geruchsneutr. 200ml 1,25 1
+    dmBio Dink.Vollk.Locken 500g 1,80 9
+    SUMME 12,65
+    Mastercard EUR -12,65
+    """
+    dm_items = extract_line_items(dm_text, total_amount=12.65)
+    assert len(dm_items) == 6, f"Expected 6 dm items, got {dm_items}"
+    assert round(sum(i["price"] for i in dm_items), 2) == 12.65, dm_items
+
+    # 3. Action structured poller ocr_text
+    action_text = """
+    Action · Wien - Hauptbahnhof
+    Am Hauptbahnhof 1,1100 WIEN,ÖSTERREICH
+    Receipt 47
+    Freitag, 18. Dezember 2026 um 14:02
+    lab31 bambus tablet-/smartphonehalter  0,99
+    mais geröstet und gesalzen 150g  0,79
+    arizona grüner tee honig 1l  1,39
+    pistazien-croissants 5er-pack 225g  1,69
+    Total 4.86 EUR
+    """
+    action_items = extract_line_items(action_text, total_amount=4.86)
+    assert len(action_items) == 4, f"Expected 4 Action items, got {action_items}"
+    assert round(sum(i["price"] for i in action_items), 2) == 4.86, action_items
+
+    # 4. 2-line quantity subline (e.g. BILLA / SPAR)
+    billa_text = """
+    BILLA AG
+    Vollmilch 1L
+      2 x 1,19    2,38 A
+    Semmel
+      3 x 0,49    1,47 A
+    SUMME EUR 3,85
+    """
+    billa_items = extract_line_items(billa_text, total_amount=3.85)
+    assert billa_items == [
+        {"name": "Vollmilch 1L", "price": 2.38},
+        {"name": "Semmel", "price": 1.47},
+    ], billa_items
+
+    print("Line-item extraction tests passed!")
 
 
 if __name__ == "__main__":
@@ -326,4 +415,5 @@ if __name__ == "__main__":
     test_clean_schema_enforces_required_fields()
     test_single_receipt_ocr_prompt_and_backfill_integration()
     test_ocr_skip_llm_regex_only()
+    test_extract_line_items()
     print("\nAll receipt parser and OCR-LLM tests passed successfully!")

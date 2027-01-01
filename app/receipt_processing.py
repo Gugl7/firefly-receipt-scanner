@@ -25,7 +25,7 @@ from .firefly import (
 )
 from .image_utils import process_image
 from .ocr import run_local_ocr
-from .receipt_parser import backfill_receipt_from_ocr
+from .receipt_parser import backfill_receipt_from_ocr, extract_line_items
 from .models import (
     CsvRefineResponse,
     CsvTransactionUpdate,
@@ -1288,6 +1288,8 @@ async def extract_receipt_data(
         )
 
         # Return the extracted data as a dictionary
+        clean_ocr = ocr_text.strip() if ocr_text else ""
+        line_items = extract_line_items(clean_ocr, total_amount=receipt.amount, log_trace=True) if clean_ocr else []
         extracted_data = {
             "date": receipt.date,
             "time": receipt.time or "",
@@ -1300,13 +1302,14 @@ async def extract_receipt_data(
             "card_last_four": clean_card or "",
             "is_split_payment": is_split,
             "splits": parsed_splits,
+            "line_items": line_items,
             "available_categories": categories,
             "available_budgets": budgets,
             "image_base64": image_base64,
             "original_file_base64": original_file_base64,
             "original_filename": fname,
             "is_pdf": is_pdf,
-            "ocr_text": ocr_text.strip() if ocr_text else "",
+            "ocr_text": clean_ocr,
             "transaction_type": (getattr(receipt, "transaction_type", "withdrawal") or "withdrawal").strip().lower(),
             "destination_account": (getattr(receipt, "destination_account", "") or "").strip(),
         }

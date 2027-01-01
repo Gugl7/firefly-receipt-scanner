@@ -11,7 +11,7 @@ import json
 import os
 from typing import Any
 
-from .receipt_parser import extract_date_and_time
+from .receipt_parser import extract_date_and_time, extract_line_items
 
 SUPPORTED_QUEUE_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png", ".webp", ".json"}
 QUEUE_SOURCES_FILENAME = "queue_sources.json"
@@ -44,10 +44,19 @@ def load_queued_json_receipt(
         if not time_str and parsed_time:
             time_str = parsed_time
 
+    amount_val = float(data.get("amount") or 0.0)
+    raw_items = data.get("line_items")
+    if isinstance(raw_items, list) and raw_items:
+        line_items = raw_items
+    elif ocr_text.strip():
+        line_items = extract_line_items(ocr_text, total_amount=amount_val)
+    else:
+        line_items = []
+
     return {
         "date": date_str,
         "time": time_str,
-        "amount": float(data.get("amount") or 0.0),
+        "amount": amount_val,
         "store_name": store_name,
         "description": str(data.get("description") or "Receipt"),
         "category": str(data.get("category") or ""),
@@ -56,6 +65,7 @@ def load_queued_json_receipt(
         "card_last_four": str(data.get("card_last_four") or "").strip(),
         "is_split_payment": bool(data.get("is_split_payment", False)),
         "splits": data.get("splits") if isinstance(data.get("splits"), list) else [],
+        "line_items": line_items,
         "available_categories": categories,
         "available_budgets": budgets,
         "image_base64": image_b64,

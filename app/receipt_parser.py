@@ -142,6 +142,46 @@ _ATM_KEYWORDS = re.compile(
     r"\b(?:barabhebung|geldautomat|atm\s+withdrawal|cash\s+withdrawal)\b",
     re.IGNORECASE,
 )
+
+# --- Line-item extraction patterns ---
+_ITEM_STOP_LINE = re.compile(
+    r"^\s*[*•=\- ]*(?:gesamt(?:summe|betrag|preis)?|summe|endsumme|endbetrag|"
+    r"zahlbetrag|zu\s+zahlen|totale?|total(?:\s+amount|\s*-?\s*eft)?|betrag|"
+    r"to\s+pay|bezahlt|kartenzahlung|karte\b|bar\b|barzahlung|gegeben|geg\.|"
+    r"rückgeld|rueckgeld|wechselgeld|retourgeld|mwst|ust|vat|steuer|netto|brutto|"
+    r"kundenbeleg|bezahlung|mastercard|visa|maestro|debit|ec[- ]?karte|bankomat|"
+    r"gesamter\s+preisvorteil|sie\s+haben\s+gespart|ersparnis)\b",
+    re.IGNORECASE,
+)
+_ITEM_IGNORE_LINE = re.compile(
+    r"\b(?:mwst|ust|vat|netto|brutto|steuer|uid|atu\s*\d|filiale|fil\.?\s*nr|"
+    r"kassa|kasse|kassier|bon[- ]?nr|beleg[- ]?nr|re[- ]?nr|trace[- ]?nr|"
+    r"terminal[- ]?id|trm[- ]?id|akt[- ]?id|acq[- ]?id|auth\.?\s*code|aid\s*:|"
+    r"trx\.|fiskale|efsta|payback|punkte|points|kundenhotline|www\.|http|"
+    r"telefon|tel\.|fax|iban|bic|datum|uhrzeit|pos[- ]?info|as[- ]?zeit|"
+    r"vu[- ]?nr|capt\.|verarbeitung|danke|vielen\s+dank|öffnungszeiten)\b",
+    re.IGNORECASE,
+)
+_ITEM_DISCOUNT_LINE = re.compile(
+    r"\b(?:preisvorteil|rabatt|aktion(?:srabatt)?|sofortrabatt|discount|"
+    r"abzug|coupon|gutschein|ersparnis|vorteil|nachlass|minus)\b",
+    re.IGNORECASE,
+)
+# Matches line ending with a price like "19,99B", "1,79 A", "2,45 1", "-0,50", "4,98 €", "4.86 EUR"
+_ITEM_LINE_RE = re.compile(
+    r"^(?P<name>.+?)\s+(?:(?:EUR|€)\s*)?(?P<sign>[−-])?\s*(?P<price>\d{1,5}[.,]\d{2})(?P<trail_sign>[−-])?\s*(?:EUR|€|[A-Z1-9])?\s*$",
+    re.IGNORECASE,
+)
+# Matches a 2-line quantity/weight calculation line like "2 x 1,19  2,38 A" or "0,450 kg x 2,99  1,35 A"
+_ITEM_QTY_SUBLINE_RE = re.compile(
+    r"^\s*(?:\d+(?:[.,]\d+)?\s*(?:kg|g|l|ml|stk|st\.?)?\s*[x×*]\s*\d+[.,]\d{2})\s+(?:(?:EUR|€)\s*)?(?P<price>\d{1,5}[.,]\d{2})\s*(?:EUR|€|[A-Z1-9])?\s*$",
+    re.IGNORECASE,
+)
+# Pure separator / metadata line (not a product title)
+_NON_NAME_LINE_RE = re.compile(
+    r"^[\d\s.,:/\-_=*#€$]+$|^(?:eur|chf|usd|sco|rechnung|kassenbon|beleg|receipt\b.*)$",
+    re.IGNORECASE,
+)
 _GENERIC_HEADER = re.compile(
     r"\b(?:rechnung|kassa|kasse|kassenbon|kassabon|kopie|beleg|filiale|datum|zeit|sco|"
     r"willkommen|danke|quittung|duplicate|invoice|receipt|www\.|http|steuer|uid|atu\d|"
@@ -417,6 +457,119 @@ def extract_payment_info(
         )
 
     return method, last_four
+
+
+def extract_line_items(
+    text: str,
+    total_amount: float | None = None,
+    log_trace: bool = False,
+) -> list[dict[str, Any]]:
+    """
+    Deterministically extract individual line items `[{"name": ..., "price": ...}]`
+    from Austrian/German/English receipt OCR text or structured poller text.
+
+    - Handles trailing tax letters/digits (e.g. `19,99B`, `1,79 A`, `2,45 1`).
+    - Handles 2-line quantity items (product name on line N, `2 x 1,19  2,38 A` on line N+1).
+    - Folds immediately-following negative discount lines (`Preisvorteil -0,50`, `Rabatt -0,20`)
+      into the preceding item so discounts travel with that item when splitting.
+    - Stops at receipt total / payment / VAT summary sections.
+    """
+    if not text or not text.strip():
+        return []
+
+    items: list[dict[str, Any]] = []
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    prev_orphan_name: str | None = None
+    max_price = (total_amount * 1.5 + 1.0) if (total_amount and total_amount > 0) else 50000.0
+
+    for line in lines:
+        # Once we have started collecting items, stop at total/payment/VAT sections
+        if _ITEM_STOP_LINE.search(line):
+            if items:
+                break
+            prev_orphan_name = None
+            continue
+
+        # Skip dates, store headers, tax/terminal metadata, pure separator lines
+        if (
+            _ITEM_IGNORE_LINE.search(line)
+            or _DATE_ISO.search(line)
+            or _DATE_DMY.search(line)
+            or _DATE_TEXT_MONTH.search(line)
+            or _TIME_RE.search(line)
+        ):
+            prev_orphan_name = None
+            continue
+
+        # Check 2-line quantity calculation subline (e.g. "2 x 1,19  2,38 A")
+        m_qty = _ITEM_QTY_SUBLINE_RE.match(line)
+        if m_qty and prev_orphan_name:
+            val = _parse_number(m_qty.group("price"))
+            if val is not None and 0.01 <= val <= max_price:
+                items.append({"name": prev_orphan_name, "price": round(val, 2)})
+                prev_orphan_name = None
+                continue
+
+        m = _ITEM_LINE_RE.match(line)
+        if m:
+            raw_name = m.group("name").strip(" *•-=|_:\t")
+            raw_price = m.group("price")
+            is_negative = bool(m.group("sign") or m.group("trail_sign"))
+            val = _parse_number(raw_price)
+
+            if val is None or val <= 0 or val > max_price:
+                prev_orphan_name = None
+                continue
+
+            # Ignore lines whose "name" has almost no letters (e.g. "10% 1,14 11,36 12,50" or street/zip)
+            letter_count = sum(1 for ch in raw_name if ch.isalpha())
+            if letter_count < 2 or _NON_NAME_LINE_RE.match(raw_name):
+                prev_orphan_name = None
+                continue
+
+            # Ignore address / postal lines like "1100 Wien"
+            if re.match(r"^\d{4,5}\s+[A-Za-zÄÖÜäöüß]", raw_name):
+                prev_orphan_name = None
+                continue
+
+            signed_val = round(-val if is_negative else val, 2)
+
+            # Fold immediately-following negative discount line into the previous item
+            if is_negative and items and _ITEM_DISCOUNT_LINE.search(raw_name):
+                prev_item = items[-1]
+                new_price = round(prev_item["price"] + signed_val, 2)
+                if new_price >= 0:
+                    prev_item["price"] = new_price
+                    prev_item["name"] = f"{prev_item['name']} ({signed_val:.2f})"
+                    prev_orphan_name = None
+                    continue
+
+            # Strip trailing unit-price fragments if OCR put "2 x 1,19" at end of name
+            clean_name = re.sub(r"\s{2,}", " ", raw_name).strip()
+            items.append({"name": clean_name, "price": signed_val})
+            prev_orphan_name = None
+            continue
+
+        # Remember a clean text line in case the very next line is a quantity/price subline
+        letters = sum(1 for ch in line if ch.isalpha())
+        digits = sum(1 for ch in line if ch.isdigit())
+        if (
+            letters >= 3
+            and digits <= letters
+            and len(line) <= 60
+            and not _GENERIC_HEADER.search(line)
+            and not _NON_NAME_LINE_RE.match(line)
+            and not re.match(r"^\d{4,5}\s+", line)
+        ):
+            prev_orphan_name = line
+        else:
+            prev_orphan_name = None
+
+    if log_trace:
+        item_sum = round(sum(it["price"] for it in items), 2)
+        print(f"[RegexParser] line_items={len(items)} (sum={item_sum:.2f})")
+
+    return items
 
 
 def parse_receipt_text(text: str, log_trace: bool = False) -> dict[str, Any]:

@@ -185,6 +185,9 @@
         {% if extracted_data.is_split_payment %}
         <span class="account-detected-badge">⚡ Split detected on receipt</span>
         {% endif %}
+        {% if extracted_data.line_items and extracted_data.line_items|length > 0 %}
+        <span class="account-detected-badge">🧾 {{ extracted_data.line_items|length }} items detected</span>
+        {% endif %}
     </div>
 
     <!-- Split Account Section -->
@@ -205,6 +208,24 @@
             <button type="button" class="btn btn-secondary btn-sm" onclick="addSplitRow('withdrawal')">+ Add My Expense</button>
             <button type="button" class="btn btn-secondary btn-sm" onclick="addSplitRow('transfer')">+ Add Friend / Transfer</button>
             <button type="button" class="btn btn-secondary btn-sm" onclick="autoBalanceSplits()" title="Adjust last split to match total">Auto-Balance</button>
+        </div>
+
+        <!-- Itemized Receipt Splitter -->
+        <div id="item-splitter-box" class="item-splitter-box">
+            <div class="item-splitter-header">
+                <div>
+                    <span class="item-splitter-title">🧾 Split by Receipt Items</span>
+                    <span class="item-splitter-subtitle" id="item-splitter-summary">Assign each item to a split or divide it (1/2, 1/3, 1/4, custom)</span>
+                </div>
+                <div class="item-splitter-actions">
+                    <button type="button" class="btn btn-secondary btn-xs" onclick="assignAllItemsToSplit(0)" title="Reset all items to Split #1">All → #1</button>
+                    <button type="button" class="btn btn-secondary btn-xs" onclick="splitAllItemsEqually()" title="Split every item equally across all splits">Split All 1/N</button>
+                    <button type="button" class="btn btn-secondary btn-xs" onclick="addManualItemRow()">+ Add Item</button>
+                    <button type="button" class="btn btn-secondary btn-xs" onclick="copyItemBreakdownToNotes()" title="Write per-split item list into Notes">📝 To Notes</button>
+                </div>
+            </div>
+            <div id="item-remainder-banner" class="item-remainder-banner" style="display: none;"></div>
+            <div id="item-splitter-rows" class="item-splitter-rows"></div>
         </div>
     </div>
     <datalist id="asset-accounts-datalist">
@@ -269,7 +290,12 @@
 
     const assetAccounts = {{ asset_accounts | tojson | safe }};
     const initialSplits = {{ (extracted_data.splits or []) | tojson | safe }};
+    const initialLineItems = {{ (extracted_data.line_items or []) | tojson | safe }};
     let isSplitActive = {{ 'true' if extracted_data.is_split_payment else 'false' }};
+
+    const SPLIT_COLORS = ['#2563eb', '#059669', '#d97706', '#7c3aed', '#e11d48', '#0891b2'];
+    let splitterItems = [];
+    let itemSplitterInitialized = false;
 
     function updateTransactionTypeView() {
         const typeSelect = document.getElementById('transaction_type');
@@ -376,6 +402,7 @@
         const destVal = destAccount || account || '';
 
         row.innerHTML = `
+            <div class="split-row-badge" title="Split number">1</div>
             <div class="split-row-type">
                 <select class="split-type-select" onchange="onSplitRowTypeChange(this)" title="Choose if this is your expense or money paid for a friend">
                     <option value="withdrawal" ${type === 'withdrawal' ? 'selected' : ''}>💸 My Expense</option>
@@ -456,20 +483,462 @@
         const row = createSplitRowElement(splitType, account, amount, method, card, description, destAccount);
         container.appendChild(row);
         onSplitChange();
+        if (itemSplitterInitialized) {
+            renderItemSplitter();
+        }
     }
 
     function removeSplitRow(btn) {
         const row = btn.closest('.split-row');
         if (row) {
+            const container = document.getElementById('split-rows');
+            const rows = Array.from(container.querySelectorAll('.split-row'));
+            const removedIdx = rows.indexOf(row);
             row.remove();
+            if (itemSplitterInitialized && removedIdx >= 0) {
+                remapItemsAfterSplitRemoval(removedIdx);
+            }
             onSplitChange();
         }
     }
 
-    function onSplitChange() {
+    function updateSplitRowBadges() {
+        const rows = document.querySelectorAll('#split-rows .split-row');
+        rows.forEach((row, idx) => {
+            const badge = row.querySelector('.split-row-badge');
+            if (badge) {
+                badge.textContent = String(idx + 1);
+                badge.style.backgroundColor = SPLIT_COLORS[idx % SPLIT_COLORS.length];
+            }
+        });
+    }
+
+    function getActiveSplitMeta() {
+        const rows = document.querySelectorAll('#split-rows .split-row');
+        const metas = [];
+        rows.forEach((row, idx) => {
+            const type = row.querySelector('.split-type-select').value;
+            const desc = (row.querySelector('.split-desc-input').value || '').trim();
+            let label = desc;
+            if (!label) {
+                if (type === 'transfer') {
+                    label = (row.querySelector('.split-friend-input').value || '').trim() || `Friend ${idx + 1}`;
+                } else {
+                    label = idx === 0 ? 'My share' : `Expense ${idx + 1}`;
+                }
+            }
+            metas.push({
+                index: idx,
+                label: label.length > 16 ? label.slice(0, 15) + '…' : label,
+                fullLabel: label,
+                color: SPLIT_COLORS[idx % SPLIT_COLORS.length],
+            });
+        });
+        return metas;
+    }
+
+    function initItemSplitter() {
+        if (itemSplitterInitialized) return;
+        itemSplitterInitialized = true;
+        splitterItems = (initialLineItems || []).map(it => ({
+            name: String(it.name || 'Item'),
+            price: parseFloat(it.price) || 0,
+            mode: 'fraction', // 'fraction' (num/den to primary, rest to counterpart) | 'equal' (split evenly among multiTargets)
+            primary: 0,
+            num: 1,
+            den: 1,
+            multiTargets: [0],
+        }));
+    }
+
+    function remapItemsAfterSplitRemoval(removedIdx) {
+        const count = document.querySelectorAll('#split-rows .split-row').length;
+        const maxIdx = Math.max(0, count - 1);
+        splitterItems.forEach(item => {
+            if (item.primary === removedIdx) item.primary = 0;
+            else if (item.primary > removedIdx) item.primary -= 1;
+            item.primary = Math.min(item.primary, maxIdx);
+
+            const remapped = [];
+            (item.multiTargets || []).forEach(t => {
+                if (t === removedIdx) return;
+                const nt = t > removedIdx ? t - 1 : t;
+                if (nt <= maxIdx && !remapped.includes(nt)) remapped.push(nt);
+            });
+            item.multiTargets = remapped.length > 0 ? remapped : [0];
+        });
+        applyItemsToSplitRows();
+        renderItemSplitter();
+    }
+
+    function computeItemAllocation(item, splitCount) {
+        const alloc = new Array(splitCount).fill(0);
+        if (splitCount <= 0) return alloc;
+        const price = parseFloat(item.price) || 0;
+        if (price === 0) return alloc;
+
+        if (item.mode === 'equal') {
+            const targets = (item.multiTargets || []).filter(i => i >= 0 && i < splitCount);
+            const valid = targets.length > 0 ? targets : [0];
+            const each = price / valid.length;
+            valid.forEach(idx => { alloc[idx] += each; });
+            return alloc;
+        }
+
+        const primary = (item.primary >= 0 && item.primary < splitCount) ? item.primary : 0;
+        const num = Math.max(0, Math.min(item.num || 1, item.den || 1));
+        const den = Math.max(1, item.den || 1);
+        const ratio = num / den;
+
+        if (ratio >= 0.999999 || splitCount === 1) {
+            alloc[primary] += price;
+        } else {
+            const counterpart = primary === 0 ? 1 : 0;
+            alloc[primary] += price * ratio;
+            alloc[counterpart] += price * (1 - ratio);
+        }
+        return alloc;
+    }
+
+    function applyItemsToSplitRows() {
+        const rows = document.querySelectorAll('#split-rows .split-row');
+        const n = rows.length;
+        if (n === 0 || splitterItems.length === 0) return;
+
+        const exactTotals = new Array(n).fill(0);
+        let itemsExactSum = 0;
+        splitterItems.forEach(item => {
+            const price = parseFloat(item.price) || 0;
+            itemsExactSum += price;
+            const alloc = computeItemAllocation(item, n);
+            for (let i = 0; i < n; i++) exactTotals[i] += alloc[i];
+        });
+
+        // Round to cents while preserving exact total sum (absorb 1c rounding residue into largest split)
+        const targetCents = Math.round(itemsExactSum * 100);
+        const cents = exactTotals.map(v => Math.round(v * 100));
+        const diffCents = targetCents - cents.reduce((a, b) => a + b, 0);
+        if (diffCents !== 0) {
+            let bestIdx = 0;
+            for (let i = 1; i < n; i++) {
+                if (cents[i] > cents[bestIdx]) bestIdx = i;
+            }
+            cents[bestIdx] += diffCents;
+        }
+
+        rows.forEach((row, idx) => {
+            const inp = row.querySelector('.split-amount-input');
+            if (inp) inp.value = Math.max(0, cents[idx] / 100).toFixed(2);
+        });
+        onSplitChange(true);
+    }
+
+    function escapeHtmlAttr(str) {
+        return String(str || '')
+            .replace(/&/g, '&amp;')
+            .replace(/"/g, '&quot;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+    }
+
+    function renderItemSplitter() {
+        const container = document.getElementById('item-splitter-rows');
+        const summaryEl = document.getElementById('item-splitter-summary');
+        const remBanner = document.getElementById('item-remainder-banner');
+        if (!container) return;
+
+        const splits = getActiveSplitMeta();
+        const splitCount = splits.length;
+        const receiptTotal = parseFloat(document.getElementById('amount').value) || 0;
+        const itemsSum = splitterItems.reduce((acc, it) => acc + (parseFloat(it.price) || 0), 0);
+        const unparsedDiff = Math.round((receiptTotal - itemsSum) * 100) / 100;
+
+        if (summaryEl) {
+            if (splitterItems.length === 0) {
+                summaryEl.textContent = 'No line items auto-detected — click "+ Add Item" to split by individual items.';
+            } else {
+                summaryEl.textContent = `${splitterItems.length} items · Sum ${itemsSum.toFixed(2)} / Receipt ${receiptTotal.toFixed(2)}`;
+            }
+        }
+
+        if (remBanner) {
+            if (splitterItems.length > 0 && Math.abs(unparsedDiff) >= 0.01) {
+                const sign = unparsedDiff > 0 ? '+' : '';
+                remBanner.style.display = 'flex';
+                remBanner.innerHTML = `
+                    <span>⚠️ Item sum (${itemsSum.toFixed(2)}) differs from receipt total (${receiptTotal.toFixed(2)}) by <strong>${sign}${unparsedDiff.toFixed(2)}</strong>.</span>
+                    <button type="button" class="btn btn-secondary btn-xs" onclick="addRemainderItem(${unparsedDiff.toFixed(2)})">+ Add Remainder (${sign}${unparsedDiff.toFixed(2)})</button>
+                `;
+            } else {
+                remBanner.style.display = 'none';
+            }
+        }
+
+        if (splitterItems.length === 0) {
+            container.innerHTML = '';
+            return;
+        }
+
+        container.innerHTML = splitterItems.map((item, idx) => {
+            const alloc = computeItemAllocation(item, splitCount);
+            const previewParts = alloc
+                .map((v, sIdx) => Math.abs(v) >= 0.005 ? `<span style="color:${splits[sIdx].color};font-weight:600">#${sIdx + 1}: ${v.toFixed(2)}</span>` : null)
+                .filter(Boolean)
+                .join(' · ');
+
+            const splitPills = splits.map((sp, sIdx) => {
+                const isSelected = item.mode === 'equal'
+                    ? (item.multiTargets || []).includes(sIdx)
+                    : item.primary === sIdx;
+                const style = isSelected
+                    ? `background:${sp.color};color:#fff;border-color:${sp.color};`
+                    : `border-color:${sp.color}55;color:${sp.color};`;
+                return `<button type="button" class="item-split-pill ${isSelected ? 'active' : ''}" style="${style}" onclick="onItemSplitPillClick(${idx}, ${sIdx})" title="${escapeHtmlAttr(sp.fullLabel)}">#${sIdx + 1} ${escapeHtmlAttr(sp.label)}</button>`;
+            }).join('');
+
+            const isFull = item.mode === 'fraction' && item.num === 1 && item.den === 1;
+            const isHalf = (item.mode === 'fraction' && item.num === 1 && item.den === 2) || (item.mode === 'equal' && item.multiTargets.length === 2);
+            const isThird = (item.mode === 'fraction' && item.num === 1 && item.den === 3) || (item.mode === 'equal' && item.multiTargets.length === 3);
+            const isQuarter = (item.mode === 'fraction' && item.num === 1 && item.den === 4) || (item.mode === 'equal' && item.multiTargets.length === 4);
+            const isMulti = item.mode === 'equal';
+
+            const fracKey = item.mode === 'equal' ? 'equal' : `${item.num}/${item.den}`;
+            const knownKeys = ['1/1', '1/2', '1/3', '2/3', '1/4', '3/4', '1/5', '2/5', 'equal'];
+            const customLabel = !knownKeys.includes(fracKey) ? fracKey : '';
+
+            return `
+                <div class="item-split-row">
+                    <div class="item-split-main">
+                        <input type="text" class="item-name-input" value="${escapeHtmlAttr(item.name)}" onchange="updateItemName(${idx}, this.value)" title="Item name">
+                        <input type="number" step="0.01" class="item-price-input" value="${(parseFloat(item.price) || 0).toFixed(2)}" onchange="updateItemPrice(${idx}, this.value)" title="Item price">
+                        <button type="button" class="btn-remove-split" onclick="removeItemRow(${idx})" title="Remove item">✕</button>
+                    </div>
+                    <div class="item-split-controls">
+                        <div class="item-split-pills">
+                            ${splitPills}
+                            <button type="button" class="item-frac-btn ${isMulti ? 'active' : ''}" onclick="toggleItemMultiMode(${idx})" title="Toggle multi-select mode to pick any subset of splits equally">÷ Pick</button>
+                        </div>
+                        <div class="item-frac-group">
+                            <button type="button" class="item-frac-btn ${isFull ? 'active' : ''}" onclick="setItemFraction(${idx}, 1, 1)" title="100% to selected split">1/1</button>
+                            <button type="button" class="item-frac-btn ${isHalf ? 'active' : ''}" onclick="setItemFraction(${idx}, 1, 2)" title="Split 1/2">1/2</button>
+                            <button type="button" class="item-frac-btn ${isThird ? 'active' : ''}" onclick="setItemFraction(${idx}, 1, 3)" title="Split 1/3">1/3</button>
+                            <button type="button" class="item-frac-btn ${isQuarter ? 'active' : ''}" onclick="setItemFraction(${idx}, 1, 4)" title="Split 1/4">1/4</button>
+                            <select class="item-frac-select" onchange="onItemFractionSelect(${idx}, this.value)" title="More fractions">
+                                <option value="" ${!customLabel ? 'selected' : ''}>More…</option>
+                                <option value="2/3" ${fracKey === '2/3' ? 'selected' : ''}>2/3</option>
+                                <option value="3/4" ${fracKey === '3/4' ? 'selected' : ''}>3/4</option>
+                                <option value="1/5" ${fracKey === '1/5' ? 'selected' : ''}>1/5</option>
+                                <option value="2/5" ${fracKey === '2/5' ? 'selected' : ''}>2/5</option>
+                                <option value="all_equal">All 1/${splitCount}</option>
+                                <option value="custom" ${customLabel ? 'selected' : ''}>${customLabel ? customLabel + ' (custom)' : 'Custom a/b…'}</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="item-alloc-preview">→ ${previewParts || 'Unassigned'}</div>
+                </div>
+            `;
+        }).join('');
+    }
+
+    function onItemSplitPillClick(itemIdx, splitIdx) {
+        const item = splitterItems[itemIdx];
+        if (!item) return;
+        if (item.mode === 'equal') {
+            const set = new Set(item.multiTargets || []);
+            if (set.has(splitIdx)) {
+                if (set.size > 1) set.delete(splitIdx);
+            } else {
+                set.add(splitIdx);
+            }
+            item.multiTargets = Array.from(set).sort((a, b) => a - b);
+        } else {
+            item.primary = splitIdx;
+        }
+        applyItemsToSplitRows();
+        renderItemSplitter();
+    }
+
+    function toggleItemMultiMode(itemIdx) {
+        const item = splitterItems[itemIdx];
+        if (!item) return;
+        const splitCount = document.querySelectorAll('#split-rows .split-row').length;
+        if (item.mode === 'equal') {
+            item.mode = 'fraction';
+            item.primary = (item.multiTargets && item.multiTargets.length > 0) ? item.multiTargets[0] : 0;
+            item.num = 1;
+            item.den = 1;
+        } else {
+            item.mode = 'equal';
+            item.multiTargets = Array.from({ length: splitCount }, (_, i) => i);
+        }
+        applyItemsToSplitRows();
+        renderItemSplitter();
+    }
+
+    function setItemFraction(itemIdx, num, den) {
+        const item = splitterItems[itemIdx];
+        if (!item) return;
+        const splitCount = document.querySelectorAll('#split-rows .split-row').length;
+        // If user clicks 1/N matching the exact number of splits while #1 is active (or in equal mode), split equally across all N splits
+        if (num === 1 && den > 1 && den === splitCount && (item.mode === 'equal' || item.primary === 0)) {
+            item.mode = 'equal';
+            item.multiTargets = Array.from({ length: splitCount }, (_, i) => i);
+        } else {
+            item.mode = 'fraction';
+            item.num = num;
+            item.den = den;
+        }
+        applyItemsToSplitRows();
+        renderItemSplitter();
+    }
+
+    function onItemFractionSelect(itemIdx, val) {
+        if (!val) return;
+        const item = splitterItems[itemIdx];
+        if (!item) return;
+        const splitCount = document.querySelectorAll('#split-rows .split-row').length;
+        if (val === 'all_equal') {
+            item.mode = 'equal';
+            item.multiTargets = Array.from({ length: splitCount }, (_, i) => i);
+        } else if (val === 'custom') {
+            const raw = prompt('Enter fraction for selected split (e.g. 1/3, 2/5, 3/8):', `${item.num}/${item.den}`);
+            if (!raw) {
+                renderItemSplitter();
+                return;
+            }
+            const m = raw.trim().match(/^(\d+)\s*\/\s*(\d+)$/);
+            if (!m) {
+                alert('Please enter a valid fraction like 1/3 or 2/5.');
+                renderItemSplitter();
+                return;
+            }
+            const n = parseInt(m[1], 10);
+            const d = parseInt(m[2], 10);
+            if (d <= 0 || n <= 0 || n > d) {
+                alert('Numerator must be between 1 and denominator.');
+                renderItemSplitter();
+                return;
+            }
+            item.mode = 'fraction';
+            item.num = n;
+            item.den = d;
+        } else {
+            const parts = val.split('/');
+            item.mode = 'fraction';
+            item.num = parseInt(parts[0], 10) || 1;
+            item.den = parseInt(parts[1], 10) || 1;
+        }
+        applyItemsToSplitRows();
+        renderItemSplitter();
+    }
+
+    function updateItemName(itemIdx, val) {
+        if (splitterItems[itemIdx]) {
+            splitterItems[itemIdx].name = val.trim() || 'Item';
+        }
+    }
+
+    function updateItemPrice(itemIdx, val) {
+        if (splitterItems[itemIdx]) {
+            splitterItems[itemIdx].price = parseFloat(val) || 0;
+            applyItemsToSplitRows();
+            renderItemSplitter();
+        }
+    }
+
+    function removeItemRow(itemIdx) {
+        splitterItems.splice(itemIdx, 1);
+        if (splitterItems.length > 0) {
+            applyItemsToSplitRows();
+        }
+        renderItemSplitter();
+    }
+
+    function addManualItemRow() {
+        splitterItems.push({
+            name: 'Item',
+            price: 0.00,
+            mode: 'fraction',
+            primary: 0,
+            num: 1,
+            den: 1,
+            multiTargets: [0],
+        });
+        renderItemSplitter();
+    }
+
+    function addRemainderItem(diffVal) {
+        splitterItems.push({
+            name: diffVal >= 0 ? 'Other / Unparsed items' : 'Discount / Adjustment',
+            price: parseFloat(diffVal) || 0,
+            mode: 'fraction',
+            primary: 0,
+            num: 1,
+            den: 1,
+            multiTargets: [0],
+        });
+        applyItemsToSplitRows();
+        renderItemSplitter();
+    }
+
+    function assignAllItemsToSplit(splitIdx) {
+        splitterItems.forEach(item => {
+            item.mode = 'fraction';
+            item.primary = splitIdx;
+            item.num = 1;
+            item.den = 1;
+            item.multiTargets = [splitIdx];
+        });
+        applyItemsToSplitRows();
+        renderItemSplitter();
+    }
+
+    function splitAllItemsEqually() {
+        const splitCount = document.querySelectorAll('#split-rows .split-row').length;
+        const allIdx = Array.from({ length: splitCount }, (_, i) => i);
+        splitterItems.forEach(item => {
+            item.mode = 'equal';
+            item.multiTargets = [...allIdx];
+        });
+        applyItemsToSplitRows();
+        renderItemSplitter();
+    }
+
+    function copyItemBreakdownToNotes() {
+        const notesEl = document.getElementById('notes');
+        if (!notesEl || splitterItems.length === 0) return;
+        const splits = getActiveSplitMeta();
+        const buckets = splits.map(() => []);
+        splitterItems.forEach(item => {
+            const alloc = computeItemAllocation(item, splits.length);
+            alloc.forEach((v, sIdx) => {
+                if (Math.abs(v) >= 0.005) {
+                    const shareNote = Math.abs(v - item.price) >= 0.005
+                        ? (item.mode === 'equal' ? ` (1/${item.multiTargets.length} of ${item.price.toFixed(2)})` : ` (${v.toFixed(2)} of ${item.price.toFixed(2)})`)
+                        : '';
+                    buckets[sIdx].push(`  - ${item.name}: ${v.toFixed(2)}${shareNote}`);
+                }
+            });
+        });
+        const lines = ['Split breakdown:'];
+        splits.forEach((sp, sIdx) => {
+            if (buckets[sIdx].length > 0) {
+                const sub = splitterItems.reduce((acc, it) => acc + computeItemAllocation(it, splits.length)[sIdx], 0);
+                lines.push(`#${sIdx + 1} ${sp.fullLabel} (${sub.toFixed(2)}):`);
+                lines.push(...buckets[sIdx]);
+            }
+        });
+        const block = lines.join('\n');
+        notesEl.value = notesEl.value.trim() ? (notesEl.value.trim() + '\n\n' + block) : block;
+        notesEl.rows = Math.max(notesEl.rows || 4, Math.min(14, notesEl.value.split('\n').length + 1));
+    }
+
+    function onSplitChange(skipItemRerender) {
         const container = document.getElementById('split-rows');
         const badge = document.getElementById('split-balance-badge');
         if (!container || !badge) return;
+
+        updateSplitRowBadges();
 
         const total = parseFloat(document.getElementById('amount').value) || 0;
         let sum = 0;
@@ -520,6 +989,9 @@
         if (payloadInput) {
             payloadInput.value = JSON.stringify(splits);
         }
+        if (!skipItemRerender && itemSplitterInitialized && isSplitActive) {
+            renderItemSplitter();
+        }
     }
 
     function autoBalanceSplits() {
@@ -565,7 +1037,9 @@
                     addSplitRow('transfer', '', 0.00, null, null, 'Paid for friend', 'Friend');
                 }
             }
-            onSplitChange();
+            initItemSplitter();
+            onSplitChange(true);
+            renderItemSplitter();
         } else {
             if (splitSec) splitSec.style.display = 'none';
             if (singleSec) singleSec.style.display = 'block';
