@@ -17,6 +17,7 @@ from app.queue_inbox import load_queued_json_receipt, summarize_queue
 from pollers.action_poller import build_action_receipt_payload
 from pollers.common import PollerDB, stage_json
 from pollers.dm_poller import filter_dm_store_receipts
+from pollers.joe_poller import parse_webdav_propfind
 from pollers.obi_poller import build_obi_receipt_payload
 from pollers.revolut_poller import build_revolut_transaction_payload
 
@@ -167,10 +168,45 @@ def test_poller_db_and_queue_json_roundtrip():
     print("PollerDB and queue JSON roundtrip tests passed!")
 
 
+def test_joe_webdav_propfind_parser():
+    print("Testing Nextcloud WebDAV PROPFIND XML parser...")
+    xml = """<?xml version="1.0"?>
+    <d:multistatus xmlns:d="DAV:">
+      <d:response>
+        <d:href>/remote.php/dav/files/marko/Receipts/joe/</d:href>
+        <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat>
+      </d:response>
+      <d:response>
+        <d:href>/remote.php/dav/files/marko/Receipts/joe/Billa%20Bon.pdf</d:href>
+        <d:propstat><d:prop>
+          <d:resourcetype/>
+          <d:getetag>"abc123"</d:getetag>
+          <d:getcontentlength>4096</d:getcontentlength>
+        </d:prop></d:propstat>
+      </d:response>
+      <d:response>
+        <d:href>/remote.php/dav/files/marko/Receipts/joe/notes.txt</d:href>
+        <d:propstat><d:prop><d:resourcetype/><d:getetag>"skip1"</d:getetag></d:prop></d:propstat>
+      </d:response>
+      <d:response>
+        <d:href>/remote.php/dav/files/marko/Receipts/joe/subfolder/</d:href>
+        <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat>
+      </d:response>
+    </d:multistatus>
+    """
+    entries = parse_webdav_propfind(xml, "https://cloud.example.com/remote.php/dav/files/marko/Receipts/joe/")
+    assert len(entries) == 1, f"Expected 1 receipt, got {entries}"
+    assert entries[0]["filename"] == "Billa Bon.pdf"
+    assert entries[0]["etag"] == "abc123"
+    assert entries[0]["url"] == "https://cloud.example.com/remote.php/dav/files/marko/Receipts/joe/Billa%20Bon.pdf"
+    print("Nextcloud WebDAV PROPFIND parser tests passed!")
+
+
 if __name__ == "__main__":
     test_dm_store_filter()
     test_action_payload()
     test_obi_payload()
     test_revolut_payload()
     test_poller_db_and_queue_json_roundtrip()
+    test_joe_webdav_propfind_parser()
     print("\nAll poller unit tests passed successfully!")

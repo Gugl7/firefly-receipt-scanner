@@ -179,18 +179,30 @@ def get_connections_status(sessions_dir: str, queue_dir: str) -> list[dict[str, 
         }
     )
 
-    # 4. jö Bonus Club (drop folder)
+    # 4. jö Bonus Club (Nextcloud WebDAV folder or local drop folder)
     joe_dir = os.path.join(queue_dir, "joe") if queue_dir else "/data/queue/joe"
+    joe_cfg = _read_json(os.path.join(sessions_dir, "joe_nextcloud.json")) or {}
+    joe_nc_url = str(joe_cfg.get("webdav_url") or os.environ.get("NEXTCLOUD_WEBDAV_URL") or "").strip()
+    joe_nc_user = str(joe_cfg.get("username") or os.environ.get("NEXTCLOUD_USERNAME") or "").strip()
+    joe_nc_pass = str(joe_cfg.get("password") or os.environ.get("NEXTCLOUD_PASSWORD") or "").strip()
+    joe_nc_configured = bool(joe_nc_url and joe_nc_user and joe_nc_pass)
     cards.append(
         {
             "id": "joe",
-            "title": "jö Bonus Club",
-            "subtitle": "BILLA, BILLA PLUS, BIPA, PENNY, ADEG — drop folder (no public API)",
-            "auth_type": "drop_folder",
-            "connected": True,
-            "detail": f"Watching {joe_dir}",
+            "title": "jö Bonus Club (Nextcloud Folder)",
+            "subtitle": "BILLA, BILLA PLUS, BIPA, PENNY, ADEG — syncs receipts from a Nextcloud WebDAV folder",
+            "auth_type": "nextcloud_webdav",
+            "connected": joe_nc_configured,
+            "detail": (
+                f"Syncing {joe_nc_url} as {joe_nc_user}"
+                if joe_nc_configured
+                else f"Local drop folder {joe_dir} (or connect Nextcloud WebDAV below)"
+            ),
             "queued_count": by_src.get("joe", 0),
             "drop_path": joe_dir,
+            "webdav_url": joe_nc_url,
+            "username": joe_nc_user,
+            "delete_after_queue": bool(joe_cfg.get("delete_after_queue", False)),
         }
     )
 
@@ -687,9 +699,24 @@ def test_connection(sessions_dir: str, queue_dir: str, source: str) -> dict[str,
             return _record_health(sessions_dir, src, "ok", "Revolut / Enable Banking connection valid")
 
         if src == "joe":
+            joe_cfg = _read_json(os.path.join(sessions_dir, "joe_nextcloud.json")) or {}
+            nc_url = str(joe_cfg.get("webdav_url") or os.environ.get("NEXTCLOUD_WEBDAV_URL") or "").strip()
+            nc_user = str(joe_cfg.get("username") or os.environ.get("NEXTCLOUD_USERNAME") or "").strip()
+            nc_pass = str(joe_cfg.get("password") or os.environ.get("NEXTCLOUD_PASSWORD") or "").strip()
+            if nc_url and nc_user and nc_pass:
+                target = nc_url.rstrip("/") + "/"
+                with httpx.Client(auth=(nc_user, nc_pass), timeout=15.0, follow_redirects=True) as client:
+                    resp = client.request("PROPFIND", target, headers={"Depth": "0"})
+                if resp.status_code in (401, 403):
+                    return _record_health(sessions_dir, src, "expired", f"Nextcloud WebDAV auth failed (HTTP {resp.status_code}). Check App Password.")
+                if resp.status_code == 404:
+                    return _record_health(sessions_dir, src, "error", "Nextcloud folder not found (HTTP 404). Check folder path.")
+                if resp.status_code >= 400:
+                    return _record_health(sessions_dir, src, "error", f"Nextcloud WebDAV returned HTTP {resp.status_code}")
+                return _record_health(sessions_dir, src, "ok", "Nextcloud WebDAV folder reachable")
             joe_dir = os.path.join(queue_dir, "joe") if queue_dir else "/data/queue/joe"
             os.makedirs(joe_dir, exist_ok=True)
-            return _record_health(sessions_dir, src, "ok", f"Drop folder ready ({joe_dir})")
+            return _record_health(sessions_dir, src, "ok", f"Local drop folder ready ({joe_dir})")
 
         return {"state": "error", "message": f"Unknown source: {source}"}
     except httpx.TimeoutException:
@@ -706,6 +733,34 @@ def test_all_connections(sessions_dir: str, queue_dir: str) -> dict[str, dict[st
     return results
 
 
+def save_joe_nextcloud_config(
+    sessions_dir: str,
+    webdav_url: str,
+    username: str,
+    password: str,
+    delete_after_queue: bool = False,
+) -> dict[str, Any]:
+    """Save Nextcloud WebDAV credentials for jö Bonus Club folder polling."""
+    url = (webdav_url or "").strip().rstrip("/")
+    user = (username or "").strip()
+    pw = (password or "").strip()
+    if not url.startswith("http"):
+        raise ValueError("WebDAV URL must start with https:// or http:// (e.g. https://cloud.example.com/remote.php/dav/files/user/Receipts/joe)")
+    if not user or not pw:
+        raise ValueError("Nextcloud username and App Password are required.")
+
+    saved = {
+        "webdav_url": url,
+        "username": user,
+        "password": pw,
+        "delete_after_queue": bool(delete_after_queue),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    _write_json(os.path.join(sessions_dir, "joe_nextcloud.json"), saved)
+    _clear_health(sessions_dir, "joe")
+    return saved
+
+
 def disconnect_source(sessions_dir: str, source: str) -> bool:
     """Delete stored credentials/session for a given source."""
     src = source.strip().lower()
@@ -716,6 +771,8 @@ def disconnect_source(sessions_dir: str, source: str) -> bool:
         targets = [BROWSER_STORES[src]["state_file"]]
     elif src == "revolut":
         targets = ["revolut_config.json", ".revolut_pending.json"]
+    elif src == "joe":
+        targets = ["joe_nextcloud.json"]
     else:
         return False
 

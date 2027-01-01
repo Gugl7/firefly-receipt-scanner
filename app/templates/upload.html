@@ -271,9 +271,25 @@
                 </details>
                 {% endif %}
 
-            {% elif conn.auth_type == 'drop_folder' %}
-                <div style="font-size: 0.84em; opacity: 0.85;">
-                    Save or sync exported jö digital receipts (PDF/images) into <code>./queue/joe/</code> and they will appear automatically in the queue banner above.
+            {% elif conn.auth_type == 'nextcloud_webdav' %}
+                <form action="/connections/joe/nextcloud" method="post" style="display: flex; flex-direction: column; gap: 8px; margin: 0;">
+                    <input type="text" name="webdav_url" value="{{ conn.webdav_url or '' }}" placeholder="https://cloud.example.com/remote.php/dav/files/USERNAME/Receipts/joe" required style="padding: 7px;">
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <input type="text" name="username" value="{{ conn.username or '' }}" placeholder="Nextcloud Username" required style="flex: 1; min-width: 150px; padding: 7px;">
+                        <input type="password" name="password" placeholder="Nextcloud App Password" required style="flex: 1; min-width: 170px; padding: 7px;">
+                    </div>
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                        <label style="font-size: 0.84em; display: flex; align-items: center; gap: 6px; cursor: pointer;">
+                            <input type="checkbox" name="delete_after_queue" value="true" {% if conn.delete_after_queue %}checked{% endif %}>
+                            Delete file from Nextcloud after queuing
+                        </label>
+                        <button type="submit" class="btn" style="padding: 7px 14px; margin: 0; font-size: 0.88em;">
+                            {% if conn.connected %}Update &amp; Test Nextcloud Folder{% else %}Connect Nextcloud Folder{% endif %}
+                        </button>
+                    </div>
+                </form>
+                <div style="font-size: 0.78em; opacity: 0.72; margin-top: 6px;">
+                    Save exported jö receipts into this Nextcloud folder (or drop locally into <code>./queue/joe/</code>).
                 </div>
             {% endif %}
         </div>

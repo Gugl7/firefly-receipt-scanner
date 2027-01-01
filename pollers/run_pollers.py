@@ -29,6 +29,7 @@ from pollers.common import (
     stage_json,
 )
 from pollers.dm_poller import poll_dm
+from pollers.joe_poller import poll_joe_nextcloud
 from pollers.lidl_poller import (
     LidlAuthError,
     LidlPlusAdapter,
@@ -219,8 +220,32 @@ def run_once(only_sources: list[str] | None = None) -> int:
                     since=since,
                 )
             elif source == "joe":
-                print(f"[joe] Watching drop folder {os.path.join(queue_dir, 'joe')} (no public API).")
-                n = 0
+                joe_cfg = _read_json_file(os.path.join(sessions_dir, "joe_nextcloud.json"))
+                nc_url = (
+                    str(joe_cfg.get("webdav_url") or "").strip()
+                    or os.environ.get("NEXTCLOUD_WEBDAV_URL", "").strip()
+                )
+                nc_user = (
+                    str(joe_cfg.get("username") or "").strip()
+                    or os.environ.get("NEXTCLOUD_USERNAME", "").strip()
+                )
+                nc_pass = (
+                    str(joe_cfg.get("password") or "").strip()
+                    or os.environ.get("NEXTCLOUD_PASSWORD", "").strip()
+                )
+                nc_del = bool(
+                    joe_cfg.get("delete_after_queue")
+                    if "delete_after_queue" in joe_cfg
+                    else os.environ.get("NEXTCLOUD_DELETE_AFTER_QUEUE", "").strip().lower() in ("true", "1", "yes")
+                )
+                n = poll_joe_nextcloud(
+                    db=db,
+                    queue_dir=queue_dir,
+                    webdav_url=nc_url,
+                    username=nc_user,
+                    password=nc_pass,
+                    delete_after_queue=nc_del,
+                )
             else:
                 print(f"[{source}] Unknown poller source; skipping.")
                 n = 0

@@ -34,6 +34,7 @@ from .connections import (
     finish_revolut_auth,
     get_connections_status,
     save_browser_session,
+    save_joe_nextcloud_config,
     select_revolut_account,
     start_lidl_oauth,
     start_revolut_auth,
@@ -380,6 +381,41 @@ async def connections_test_one(request: Request, source: str):
         error_message=f"{source}: {res.get('message')}",
         active_tab="connections",
     )
+
+
+@app.post("/connections/joe/nextcloud", response_class=HTMLResponse)
+async def connections_joe_nextcloud(
+    request: Request,
+    webdav_url: str = Form(default=""),
+    username: str = Form(default=""),
+    password: str = Form(default=""),
+    delete_after_queue: str = Form(default=""),
+):
+    settings = get_settings()
+    sessions_dir = getattr(settings, "pollers_sessions_dir", "/data/sessions")
+    queue_dir = getattr(settings, "receipt_queue_dir", "")
+    try:
+        save_joe_nextcloud_config(
+            sessions_dir,
+            webdav_url=webdav_url,
+            username=username,
+            password=password,
+            delete_after_queue=delete_after_queue.strip().lower() in ("true", "1", "on", "yes"),
+        )
+        res = test_connection(sessions_dir, queue_dir, "joe")
+        if res.get("state") == "ok":
+            return _render_upload_page(
+                request,
+                success_message="Nextcloud WebDAV folder connected and verified for jö Bonus Club!",
+                active_tab="connections",
+            )
+        return _render_upload_page(
+            request,
+            error_message=f"Saved Nextcloud settings, but connection check failed: {res.get('message')}",
+            active_tab="connections",
+        )
+    except Exception as e:
+        return _render_upload_page(request, error_message=str(e), active_tab="connections")
 
 
 @app.post("/connections/{source}/disconnect", response_class=HTMLResponse)
