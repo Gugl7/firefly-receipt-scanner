@@ -44,10 +44,17 @@ def build_action_receipt_payload(record: dict[str, Any], fallback_datetime: str 
     """Convert Action GraphQL `receipt` object into firefly-receipt-scanner queued JSON shape."""
     store = record.get("store") or {}
     price = record.get("price") or {}
-    dt_raw = str(record.get("dateTimeFormat") or fallback_datetime or "")
-    date_str, time_str = parse_date_time(dt_raw)
-    if not date_str and fallback_datetime:
-        date_str, _ = parse_date_time(fallback_datetime)
+    dt_display = str(record.get("dateTimeFormat") or "")
+    # Prefer ISO fallback_datetime from ReceiptList for the date, and pull local clock HH:MM from dateTimeFormat
+    if fallback_datetime:
+        date_str, time_str = parse_date_time(fallback_datetime)
+        if dt_display:
+            _, display_time = parse_date_time(dt_display)
+            if display_time:
+                time_str = display_time
+    else:
+        date_str, time_str = parse_date_time(dt_display)
+    dt_raw = dt_display or fallback_datetime
 
     total_val = parse_price(price.get("total"))
     amount = abs(total_val) if total_val is not None else 0.0

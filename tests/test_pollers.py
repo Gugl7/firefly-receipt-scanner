@@ -54,6 +54,12 @@ def test_action_payload():
     assert payload["time"] == "16:45"
     assert payload["transaction_type"] == "withdrawal"
     assert "2 × Kerze" in payload["ocr_text"]
+
+    # Also test German full-text dateTimeFormat like "Freitag, 18. Dezember 2026 um 14:02"
+    de_record = dict(record, dateTimeFormat="Freitag, 18. Dezember 2026 um 14:02")
+    de_payload = build_action_receipt_payload(de_record)
+    assert de_payload["date"] == "2026-12-18", f"Got {de_payload}"
+    assert de_payload["time"] == "14:02", f"Got {de_payload}"
     print("Action payload test passed!")
 
 

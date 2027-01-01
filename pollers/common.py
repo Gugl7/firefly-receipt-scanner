@@ -120,8 +120,28 @@ def parse_price(raw: Any) -> float | None:
         return None
 
 
+_MONTH_MAP = {
+    "jan": 1, "jän": 1, "jaen": 1, "januar": 1, "jänner": 1, "january": 1,
+    "feb": 2, "februar": 2, "february": 2,
+    "mär": 3, "maer": 3, "märz": 3, "maerz": 3, "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "mai": 5, "may": 5,
+    "jun": 6, "juni": 6, "june": 6,
+    "jul": 7, "juli": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "okt": 10, "oktober": 10, "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dez": 12, "dezember": 12, "dec": 12, "december": 12,
+}
+_TEXT_MONTH_DATE_RE = re.compile(
+    r"(?<!\d)(\d{1,2})\.?\s+(" + "|".join(_MONTH_MAP.keys()) + r")\.?\s+(\d{4})(?!\d)",
+    re.IGNORECASE,
+)
+
+
 def parse_date_time(raw: str | None) -> tuple[str, str]:
-    """Parse ISO or European datetime string into (YYYY-MM-DD, HH:MM)."""
+    """Parse ISO, numeric European, or German/English text-month datetime into (YYYY-MM-DD, HH:MM)."""
     if not raw or not str(raw).strip():
         return datetime.now().strftime("%Y-%m-%d"), ""
     s = str(raw).strip()
@@ -149,10 +169,29 @@ def parse_date_time(raw: str | None) -> tuple[str, str]:
         except ValueError:
             continue
 
-    m_date = re.search(r"(\d{4})-(\d{2})-(\d{2})", s)
-    date_out = m_date.group(0) if m_date else datetime.now().strftime("%Y-%m-%d")
     m_time = re.search(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", s)
     time_out = f"{int(m_time.group(1)):02d}:{m_time.group(2)}" if m_time else ""
+
+    m_txt = _TEXT_MONTH_DATE_RE.search(s)
+    if m_txt:
+        month = _MONTH_MAP.get(m_txt.group(2).lower())
+        if month:
+            try:
+                dt = datetime(int(m_txt.group(3)), month, int(m_txt.group(1)))
+                return dt.strftime("%Y-%m-%d"), time_out
+            except ValueError:
+                pass
+
+    m_dmy = re.search(r"(?<!\d)(\d{1,2})\.(\d{1,2})\.(\d{4})(?!\d)", s)
+    if m_dmy:
+        try:
+            dt = datetime(int(m_dmy.group(3)), int(m_dmy.group(2)), int(m_dmy.group(1)))
+            return dt.strftime("%Y-%m-%d"), time_out
+        except ValueError:
+            pass
+
+    m_date = re.search(r"(\d{4})-(\d{2})-(\d{2})", s)
+    date_out = m_date.group(0) if m_date else datetime.now().strftime("%Y-%m-%d")
     return date_out, time_out
 
 
