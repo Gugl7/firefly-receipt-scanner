@@ -17,6 +17,7 @@ from .common import (
     PollerDB,
     is_before_since,
     load_session_cookies,
+    make_http_client,
     parse_date_time,
     parse_price,
     sha256_short,
@@ -114,7 +115,23 @@ def poll_action(
     }
 
     queued = 0
-    with httpx.Client(cookies=cookies, timeout=30.0, follow_redirects=False) as client:
+    with make_http_client(cookies=cookies, timeout=30.0, follow_redirects=False) as client:
+        # Warm up account page first so Action's server can rotate short-lived access cookies via Set-Cookie
+        try:
+            warm = client.get(
+                "https://www.action.com/de-at/mein-action",
+                headers={
+                    "Accept": "text/html,application/xhtml+xml",
+                    "Accept-Language": "de-AT,de;q=0.9",
+                    "User-Agent": base_headers["User-Agent"],
+                },
+                follow_redirects=True,
+            )
+            if warm.cookies:
+                update_session_cookies(session_path, ".action.com", dict(warm.cookies))
+        except Exception:
+            pass
+
         def gql(operation: str, query: str, variables: dict[str, Any]) -> dict[str, Any]:
             headers = dict(base_headers, **{"x-apollo-operation-name": operation})
             body = {

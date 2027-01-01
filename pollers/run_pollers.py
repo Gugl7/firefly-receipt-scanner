@@ -22,6 +22,7 @@ from pollers.common import (
     AuthExpiredError,
     PollerDB,
     is_before_since,
+    make_http_client,
     parse_date_time,
     parse_price,
     post_webhook,
@@ -30,14 +31,12 @@ from pollers.common import (
 )
 from pollers.dm_poller import poll_dm
 from pollers.joe_poller import poll_joe_nextcloud
-from pollers.lidl_poller import (
-    LidlAuthError,
-    LidlPlusAdapter,
-    extract_html_printed_receipt,
-    extract_occurred_at,
-)
 from pollers.obi_poller import poll_obi
 from pollers.revolut_poller import poll_revolut
+
+LIDL_TOKEN_URL = "https://accounts.lidl.com/connect/token"
+LIDL_BASIC_AUTH = "Basic TGlkbFBsdXNOYXRpdmVDbGllbnQ6c2VjcmV0"
+LIDL_TICKETS_BASE = "https://tickets.lidlplus.com/api"
 
 
 def load_dotenv_file(path: str) -> None:
@@ -93,7 +92,8 @@ def _write_connection_health(sessions_dir: str, source: str, state: str, message
 
 
 def _poll_lidl(db: PollerDB, queue_dir: str, sessions_dir: str, since: date | None = None) -> int:
-    token_data = _read_json_file(os.path.join(sessions_dir, "lidl_token.json"))
+    token_path = os.path.join(sessions_dir, "lidl_token.json")
+    token_data = _read_json_file(token_path)
     refresh_token = (
         str(token_data.get("refresh_token") or "").strip()
         or os.environ.get("LIDL_REFRESH_TOKEN", "").strip()
@@ -103,63 +103,145 @@ def _poll_lidl(db: PollerDB, queue_dir: str, sessions_dir: str, since: date | No
         return 0
 
     country = os.environ.get("LIDL_COUNTRY", "AT").strip().upper() or "AT"
-    language = os.environ.get("LIDL_LANGUAGE", "de").strip().lower() or "de"
     raw_max = os.environ.get("LIDL_MAX_RECEIPTS", "").strip()
     max_receipts = int(raw_max) if raw_max.isdigit() and int(raw_max) > 0 else 25
 
-    client = LidlPlusAdapter(refresh_token=refresh_token, country=country, language=language)
-    try:
-        summaries = client.list_receipts()[:max_receipts]
-    except LidlAuthError as e:
-        raise AuthExpiredError(str(e)) from e
-
-    queued = 0
-    for summary in summaries:
-        key = sha256_short(f"lidl_at|{summary.external_id}")
-        if db.is_seen("lidl", key):
-            continue
-
-        try:
-            detail = client.get_receipt_detail(summary.external_id)
-        except LidlAuthError as e:
-            raise AuthExpiredError(str(e)) from e
-
-        occurred_at = extract_occurred_at(summary, detail)
-        date_str, time_str = parse_date_time(occurred_at)
-        if is_before_since(date_str, since):
-            continue
-
-        html_receipt = extract_html_printed_receipt(detail) or ""
-        plain_text = _html_to_plain_text(html_receipt) if html_receipt else ""
-
-        amount = parse_price(detail.get("totalAmount") or summary.raw.get("totalAmount"))
-        if amount is None:
-            m_tot = re.search(r"(?i)(?:zu\s+zahlen|summe|gesamt)\s+(?:EUR\s*)?(\d+[.,]\d{2})", plain_text)
-            amount = parse_price(m_tot.group(1)) if m_tot else 0.0
-
-        m_pan = re.search(r"(?:\*{3,}|[xX]{3,})\s*(\d{4})\b", plain_text)
-        card_last_four = m_pan.group(1) if m_pan else ""
-        payment_method = "card" if (card_last_four or re.search(r"(?i)\b(?:karte|mastercard|visa|debit|maestro)\b", plain_text)) else (
-            "cash" if re.search(r"(?i)\b(?:bar|rückgeld|wechselgeld)\b", plain_text) else ""
+    with make_http_client(timeout=30.0) as client:
+        # 1. Exchange refresh_token for a fresh access_token (and persist rotated refresh_token)
+        tok_resp = client.post(
+            LIDL_TOKEN_URL,
+            data={"grant_type": "refresh_token", "refresh_token": refresh_token},
+            headers={
+                "Authorization": LIDL_BASIC_AUTH,
+                "Content-Type": "application/x-www-form-urlencoded",
+                "User-Agent": "okhttp/4.12.0",
+            },
         )
+        if tok_resp.status_code in (400, 401, 403):
+            raise AuthExpiredError(f"Lidl refresh token expired (HTTP {tok_resp.status_code}). Reconnect Lidl Plus.")
+        tok_resp.raise_for_status()
+        tok_json = tok_resp.json()
+        access_token = str(tok_json.get("access_token") or "").strip()
+        if not access_token:
+            raise AuthExpiredError("Lidl token response missing access_token.")
 
-        payload = {
-            "date": date_str,
-            "time": time_str,
-            "amount": round(abs(amount or 0.0), 2),
-            "store_name": "Lidl",
-            "description": "Purchase at Lidl",
-            "category": "",
-            "budget": "",
-            "payment_method": payment_method,
-            "card_last_four": card_last_four,
-            "transaction_type": "withdrawal",
-            "ocr_text": plain_text,
+        rotated = str(tok_json.get("refresh_token") or "").strip()
+        if rotated and rotated != refresh_token and os.path.isdir(sessions_dir):
+            try:
+                from datetime import datetime, timezone
+
+                tmp = token_path + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(
+                        {"refresh_token": rotated, "updated_at": datetime.now(timezone.utc).isoformat()},
+                        f,
+                        indent=2,
+                    )
+                os.replace(tmp, token_path)
+            except Exception:
+                pass
+
+        # 2. Fetch ticket list & details directly via HTTP/2 (matching automatic-invoice LidlTickets)
+        api_headers = {
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "application/json",
+            "Accept-Language": country,
+            "User-Agent": "okhttp/4.12.0",
         }
-        fname = f"{date_str}_lidl_{key}.json"
-        stage_json(queue_dir, "lidl", fname, payload)
-        db.mark_seen("lidl", key, fname)
-        queued += 1
+        queued = 0
+        scanned = 0
+        page = 1
+        while scanned < max_receipts and page <= 20:
+            list_resp = client.get(
+                f"{LIDL_TICKETS_BASE}/v2/{country}/tickets",
+                params={"pageNumber": str(page), "onlyFavorite": "false"},
+                headers=api_headers,
+            )
+            if list_resp.status_code in (401, 403):
+                raise AuthExpiredError(f"Lidl tickets API rejected token (HTTP {list_resp.status_code}).")
+            list_resp.raise_for_status()
+            batch = list_resp.json()
+            rows = batch.get("tickets") or []
+            if not rows:
+                break
+
+            recent = False
+            for row in rows:
+                if scanned >= max_receipts:
+                    break
+                scanned += 1
+                tid = str(row.get("id") or "").strip()
+                if not tid:
+                    continue
+                date_str, time_str = parse_date_time(row.get("date"))
+                if is_before_since(date_str, since):
+                    continue
+                recent = True
+
+                key = sha256_short(f"lidl_at|{tid}")
+                if db.is_seen("lidl", key):
+                    continue
+
+                det_resp = client.get(
+                    f"{LIDL_TICKETS_BASE}/v3/{country}/tickets/{tid}",
+                    headers=api_headers,
+                )
+                if det_resp.status_code in (401, 403):
+                    raise AuthExpiredError(f"Lidl ticket detail unauthorized (HTTP {det_resp.status_code}).")
+                if not det_resp.is_success:
+                    print(f"[lidl] Could not fetch ticket {tid} (HTTP {det_resp.status_code}); skipping.")
+                    continue
+                detail = det_resp.json()
+
+                html_receipt = str(detail.get("htmlPrintedReceipt") or "").strip()
+                if html_receipt:
+                    plain_text = _html_to_plain_text(html_receipt)
+                else:
+                    items = detail.get("articles") or detail.get("items") or []
+                    item_lines = [
+                        f"{it.get('name') or it.get('description') or ''}  {it.get('totalPrice') or it.get('amount') or ''}".strip()
+                        for it in items
+                        if isinstance(it, dict)
+                    ]
+                    plain_text = "\n".join(
+                        [f"Lidl Plus", str(row.get("date") or date_str), *item_lines, f"Total {row.get('totalAmount', '')} EUR"]
+                    ).strip()
+
+                amount = parse_price(detail.get("totalAmount") or row.get("totalAmount"))
+                if amount is None:
+                    m_tot = re.search(r"(?i)(?:zu\s+zahlen|summe|gesamt)\s+(?:EUR\s*)?(\d+[.,]\d{2})", plain_text)
+                    amount = parse_price(m_tot.group(1)) if m_tot else 0.0
+
+                m_pan = re.search(r"(?:\*{3,}|[xX]{3,})\s*(\d{4})\b", plain_text)
+                card_last_four = m_pan.group(1) if m_pan else ""
+                payment_method = (
+                    "card"
+                    if (card_last_four or re.search(r"(?i)\b(?:karte|mastercard|visa|debit|maestro)\b", plain_text))
+                    else ("cash" if re.search(r"(?i)\b(?:bar|rückgeld|wechselgeld)\b", plain_text) else "")
+                )
+
+                payload = {
+                    "date": date_str,
+                    "time": time_str,
+                    "amount": round(abs(amount or 0.0), 2),
+                    "store_name": "Lidl",
+                    "description": "Purchase at Lidl",
+                    "category": "",
+                    "budget": "",
+                    "payment_method": payment_method,
+                    "card_last_four": card_last_four,
+                    "transaction_type": "withdrawal",
+                    "ocr_text": plain_text,
+                }
+                fname = f"{date_str}_lidl_{key}.json"
+                stage_json(queue_dir, "lidl", fname, payload)
+                db.mark_seen("lidl", key, fname)
+                queued += 1
+
+            total_count = int(batch.get("totalCount") or 0)
+            if not recent or (total_count and scanned >= total_count):
+                break
+            page += 1
 
     return queued
 

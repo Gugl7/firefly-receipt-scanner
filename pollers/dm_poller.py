@@ -19,9 +19,11 @@ from .common import (
     is_before_since,
     load_session_cookies,
     load_session_state,
+    make_http_client,
     parse_date_time,
     sha256_short,
     stage_bytes,
+    update_session_cookies,
 )
 
 DM_LIST_URL = "https://purchasehistory-prod.services.dmtech.com/v1/purchasehistory"
@@ -55,6 +57,64 @@ def _extract_dm_bearer_token(state: dict[str, Any]) -> str | None:
     return None
 
 
+def _extract_dm_oidc_refresh(state: dict[str, Any]) -> tuple[str | None, str | None, str | None]:
+    """Find OIDC refresh_token, token_endpoint, and client_id from captured localStorage/state if present."""
+    refresh_token = str(state.get("dm_refresh_token") or "").strip() or None
+    token_url = str(state.get("dm_token_url") or "").strip() or None
+    client_id = str(state.get("dm_client_id") or "").strip() or None
+
+    for origin in state.get("origins") or []:
+        for entry in origin.get("localStorage") or []:
+            val = str(entry.get("value") or "")
+            if "refresh_token" not in val and "refreshToken" not in val:
+                continue
+            try:
+                parsed = json.loads(val)
+                if isinstance(parsed, dict):
+                    rt = parsed.get("refresh_token") or parsed.get("refreshToken")
+                    if rt and isinstance(rt, str) and not refresh_token:
+                        refresh_token = rt.strip()
+                    cid = parsed.get("client_id") or parsed.get("clientId")
+                    if cid and isinstance(cid, str) and not client_id:
+                        client_id = cid.strip()
+            except Exception:
+                pass
+    return refresh_token, token_url, client_id
+
+
+def _try_refresh_dm_token(
+    client: httpx.Client, state: dict[str, Any], session_path: str
+) -> str | None:
+    """Attempt to mint a fresh dm access_token using stored OIDC refresh_token (if available)."""
+    refresh_token, token_url, client_id = _extract_dm_oidc_refresh(state)
+    if not refresh_token:
+        return None
+
+    candidate_urls = [u for u in [token_url, "https://signin.dm.de/oauth2/token", "https://account.dm.at/oauth2/token"] if u]
+    for url in candidate_urls:
+        try:
+            form = {"grant_type": "refresh_token", "refresh_token": refresh_token}
+            if client_id:
+                form["client_id"] = client_id
+            resp = client.post(url, data=form, headers={"Accept": "application/json"})
+            if resp.is_success:
+                tok_data = resp.json()
+                new_access = str(tok_data.get("access_token") or "").strip()
+                if new_access:
+                    state["dm_access_token"] = new_access
+                    if tok_data.get("refresh_token"):
+                        state["dm_refresh_token"] = str(tok_data["refresh_token"]).strip()
+                    state["dm_token_url"] = url
+                    tmp = session_path + ".tmp"
+                    with open(tmp, "w", encoding="utf-8") as f:
+                        json.dump(state, f, indent=2)
+                    os.replace(tmp, session_path)
+                    return new_access
+        except Exception:
+            continue
+    return None
+
+
 def poll_dm(
     db: PollerDB,
     queue_dir: str,
@@ -80,17 +140,26 @@ def poll_dm(
         headers["Authorization"] = f"Bearer {bearer}"
 
     queued = 0
-    with httpx.Client(cookies=cookies, timeout=30.0) as client:
+    with make_http_client(cookies=cookies, timeout=30.0) as client:
         until = ""
         seen_cursors: set[str] = set()
+        refreshed_once = False
         while True:
             params: dict[str, str] = {"size": "20"}
             if until:
                 params["untilDateTimePlaced"] = until
 
             resp = client.get(DM_LIST_URL, params=params, headers=headers)
+            if resp.status_code in (401, 403) and not refreshed_once:
+                refreshed_once = True
+                new_tok = _try_refresh_dm_token(client, state, session_path)
+                if new_tok:
+                    headers["Authorization"] = f"Bearer {new_tok}"
+                    resp = client.get(DM_LIST_URL, params=params, headers=headers)
             if resp.status_code in (401, 403):
-                raise AuthExpiredError("dm session/token expired; re-run login_helper.py dm and upload dm_state.json.")
+                raise AuthExpiredError("dm session/token expired; reconnect dm in Connections tab.")
+            if resp.cookies:
+                update_session_cookies(session_path, ".dm.at", dict(resp.cookies))
             resp.raise_for_status()
             page_data = resp.json()
             if not isinstance(page_data, dict) or page_data.get("ebonFailed"):

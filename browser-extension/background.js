@@ -101,7 +101,18 @@ async function probeStoreAuthenticated(tabId, source) {
             { headers: { Src: 'web' } }
           );
           if (!r.ok) return { ready: false };
-          return { ready: true, dm_access_token: token || null };
+          // Also capture localStorage auth/OIDC entries so dm_poller can refresh short-lived tokens
+          const ls = [];
+          try {
+            for (let i = 0; i < localStorage.length; i++) {
+              const k = localStorage.key(i);
+              const v = localStorage.getItem(k);
+              if (k && v && /token|oidc|auth/i.test(k + v)) {
+                ls.push({ name: k, value: v });
+              }
+            }
+          } catch (_) {}
+          return { ready: true, dm_access_token: token || null, localStorage: ls };
         }
 
         if (src === 'action') {
@@ -197,7 +208,11 @@ async function checkBrowserStoreTab(tabId) {
       httpOnly: Boolean(c.httpOnly),
     }));
 
-    const payload = { cookies, origins: [] };
+    const origins = [];
+    if (probe.localStorage && probe.localStorage.length > 0) {
+      origins.push({ origin: parsedUrl.origin, localStorage: probe.localStorage });
+    }
+    const payload = { cookies, origins };
     if (probe.dm_access_token) {
       payload.dm_access_token = probe.dm_access_token;
     }

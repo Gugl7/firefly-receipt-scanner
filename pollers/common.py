@@ -218,6 +218,18 @@ def stage_bytes(queue_dir: str, source: str, filename: str, data: bytes) -> str:
     return target_path
 
 
+def make_http_client(**kwargs: Any):
+    """Create an httpx.Client with HTTP/2 enabled when `h2` is installed."""
+    import httpx
+
+    try:
+        import h2  # noqa: F401
+        kwargs.setdefault("http2", True)
+    except ImportError:
+        pass
+    return httpx.Client(**kwargs)
+
+
 def post_webhook(webhook_url: str, payload: dict[str, Any], timeout: float = 15.0) -> bool:
     """POST a JSON event to n8n (or any webhook URL). Never raises."""
     url = (webhook_url or "").strip()

@@ -587,13 +587,37 @@ def test_connection(sessions_dir: str, queue_dir: str, source: str) -> dict[str,
                     headers={
                         "Authorization": LIDL_BASIC_AUTH,
                         "Content-Type": "application/x-www-form-urlencoded",
+                        "User-Agent": "okhttp/4.12.0",
                     },
                 )
-            if resp.status_code in (400, 401, 403):
-                return _record_health(sessions_dir, src, "expired", f"Refresh token expired or invalid (HTTP {resp.status_code}). Reconnect Lidl Plus.")
-            if resp.status_code >= 400:
-                return _record_health(sessions_dir, src, "error", f"Lidl auth server returned HTTP {resp.status_code}")
-            return _record_health(sessions_dir, src, "ok", "Lidl Plus token valid")
+                if resp.status_code in (400, 401, 403):
+                    return _record_health(sessions_dir, src, "expired", f"Refresh token expired or invalid (HTTP {resp.status_code}). Reconnect Lidl Plus.")
+                if resp.status_code >= 400:
+                    return _record_health(sessions_dir, src, "error", f"Lidl auth server returned HTTP {resp.status_code}")
+                tok_json = resp.json()
+                rotated = str(tok_json.get("refresh_token") or "").strip()
+                if rotated and rotated != refresh_token:
+                    _write_json(
+                        os.path.join(sessions_dir, "lidl_token.json"),
+                        {"refresh_token": rotated, "updated_at": datetime.now(timezone.utc).isoformat()},
+                    )
+                access_tok = str(tok_json.get("access_token") or "").strip()
+                if access_tok:
+                    t_resp = client.get(
+                        "https://tickets.lidlplus.com/api/v2/AT/tickets",
+                        params={"pageNumber": "1", "onlyFavorite": "false"},
+                        headers={
+                            "Authorization": f"Bearer {access_tok}",
+                            "Accept": "application/json",
+                            "Accept-Language": "AT",
+                            "User-Agent": "okhttp/4.12.0",
+                        },
+                    )
+                    if t_resp.status_code in (401, 403):
+                        return _record_health(sessions_dir, src, "expired", f"Lidl tickets API rejected token (HTTP {t_resp.status_code}).")
+                    if t_resp.status_code >= 400:
+                        return _record_health(sessions_dir, src, "error", f"Lidl tickets API returned HTTP {t_resp.status_code}")
+            return _record_health(sessions_dir, src, "ok", "Lidl Plus token & tickets API valid")
 
         if src == "dm":
             state = _read_json(os.path.join(sessions_dir, "dm_state.json"))
