@@ -11,6 +11,8 @@ import json
 import os
 from typing import Any
 
+from .image_utils import build_attachment_filename, render_receipt_text_image
+
 SUPPORTED_QUEUE_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png", ".webp", ".json"}
 QUEUE_SOURCES_FILENAME = "queue_sources.json"
 
@@ -25,11 +27,33 @@ def load_queued_json_receipt(
     if not isinstance(data, dict):
         raise ValueError("Queued JSON receipt must be a JSON object.")
 
+    date_str = str(data.get("date") or "")
+    store_name = str(data.get("store_name") or "Unknown Store")
+    ocr_text = str(data.get("ocr_text") or "")
+    image_b64 = str(data.get("image_base64") or "")
+    orig_b64 = str(data.get("original_file_base64") or "")
+    orig_fname = str(data.get("original_filename") or "")
+
+    # Render a clean thermal-style receipt preview image so queued JSON receipts
+    # (Action, OBI, Lidl, Revolut) look and attach identically to uploaded receipt photos.
+    if not image_b64 and ocr_text.strip():
+        try:
+            image_b64, rendered_png_b64 = render_receipt_text_image(ocr_text)
+            if not orig_b64:
+                orig_b64 = rendered_png_b64
+                orig_fname = build_attachment_filename(
+                    store_name=store_name,
+                    date_str=date_str,
+                    original_filename="receipt.png",
+                )
+        except Exception as e:
+            print(f"Warning: Could not render receipt preview image: {e}")
+
     return {
-        "date": str(data.get("date") or ""),
+        "date": date_str,
         "time": str(data.get("time") or ""),
         "amount": float(data.get("amount") or 0.0),
-        "store_name": str(data.get("store_name") or "Unknown Store"),
+        "store_name": store_name,
         "description": str(data.get("description") or "Receipt"),
         "category": str(data.get("category") or ""),
         "budget": str(data.get("budget") or ""),
@@ -39,11 +63,11 @@ def load_queued_json_receipt(
         "splits": data.get("splits") if isinstance(data.get("splits"), list) else [],
         "available_categories": categories,
         "available_budgets": budgets,
-        "image_base64": str(data.get("image_base64") or ""),
-        "original_file_base64": str(data.get("original_file_base64") or ""),
-        "original_filename": str(data.get("original_filename") or ""),
+        "image_base64": image_b64,
+        "original_file_base64": orig_b64,
+        "original_filename": orig_fname,
         "is_pdf": False,
-        "ocr_text": str(data.get("ocr_text") or ""),
+        "ocr_text": ocr_text,
         "transaction_type": str(data.get("transaction_type") or "withdrawal").strip().lower(),
         "destination_account": str(data.get("destination_account") or "").strip(),
         "source_account": str(data.get("source_account") or "").strip(),

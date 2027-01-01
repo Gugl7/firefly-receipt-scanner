@@ -139,7 +139,13 @@ def test_poller_db_and_queue_json_roundtrip():
         qdir = os.path.join(root, "queue")
 
         assert not db.is_seen("action", "k1")
-        payload = {"date": "2026-12-20", "amount": 9.99, "store_name": "Action", "description": "Test"}
+        payload = {
+            "date": "2026-12-20",
+            "amount": 9.99,
+            "store_name": "Action",
+            "description": "Test",
+            "ocr_text": "Action · Wien\nTotal 9.99 EUR",
+        }
         path = stage_json(qdir, "action", "2026-12-20_action_k1.json", payload)
         db.mark_seen("action", "k1", "2026-12-20_action_k1.json")
         assert db.is_seen("action", "k1")
@@ -153,6 +159,9 @@ def test_poller_db_and_queue_json_roundtrip():
         assert loaded["store_name"] == "Action"
         assert loaded["amount"] == 9.99
         assert loaded["available_categories"] == ["Groceries"]
+        assert loaded["image_base64"] != ""
+        assert loaded["original_file_base64"] != ""
+        assert loaded["original_filename"].endswith(".png")
     print("PollerDB and queue JSON roundtrip tests passed!")
 
 
