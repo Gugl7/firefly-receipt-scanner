@@ -198,6 +198,49 @@ def _clean_stale_singleton_locks(profile_dir: str) -> None:
             pass
 
 
+def _restore_session_cookies(context: Any, session_path: str) -> None:
+    """
+    Chromium discards session-only cookies (`expires <= 0`) whenever `context.close()` exits.
+    Re-inject any session-only cookies saved from the previous run if Chromium dropped them,
+    without overwriting persistent cookies that Chromium already kept on disk.
+    """
+    if not os.path.isfile(session_path):
+        return
+    try:
+        state = load_session_state(session_path)
+        existing_keys = {
+            (str(c.get("name") or ""), str(c.get("domain") or "").lstrip(".").lower(), str(c.get("path") or "/"))
+            for c in (context.cookies() or [])
+        }
+        to_restore: list[dict[str, Any]] = []
+        for raw in state.get("cookies") or []:
+            if not isinstance(raw, dict):
+                continue
+            raw_exp = raw.get("expires")
+            if raw_exp is None:
+                raw_exp = raw.get("expirationDate")
+            is_session_cookie = not isinstance(raw_exp, (int, float)) or raw_exp <= 0
+            if not is_session_cookie:
+                continue
+            norm = normalize_playwright_cookie(raw)
+            if not norm:
+                continue
+            key = (norm["name"], norm["domain"].lstrip(".").lower(), norm["path"])
+            if key not in existing_keys:
+                to_restore.append(norm)
+        if to_restore:
+            try:
+                context.add_cookies(to_restore)
+            except Exception:
+                for ck in to_restore:
+                    try:
+                        context.add_cookies([ck])
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+
+
 @contextmanager
 def open_store_page(
     source: str,
@@ -279,6 +322,8 @@ def open_store_page(
                     _seed_local_storage(context, seed_state)
                     with open(stamp_path, "w", encoding="utf-8") as f:
                         f.write(current_stamp)
+                else:
+                    _restore_session_cookies(context, session_path)
 
                 page = context.pages[0] if context.pages else context.new_page()
                 page.set_default_timeout(25000)

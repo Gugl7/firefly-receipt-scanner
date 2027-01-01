@@ -29,7 +29,6 @@ var/
 venv/
 ENV/
 env/
-browser-extension/
 pollers/
 queue/
 tests/

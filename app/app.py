@@ -17,8 +17,9 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+import httpx
 from fastapi.templating import Jinja2Templates
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
@@ -429,7 +430,7 @@ async def connections_disconnect(request: Request, source: str):
     )
 
 
-# --- JSON API endpoints for automatic browser-extension login & token sync ---
+# --- JSON API endpoints for programmatic OAuth / session upload ---
 
 @app.post("/connections/api/lidl/start")
 async def api_connections_lidl_start():
@@ -462,6 +463,101 @@ async def api_connections_save_session(source: str, request: Request):
         return JSONResponse({"ok": True, "source": source})
     except Exception as e:
         return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+
+
+# --- Built-in interactive Playwright remote login proxy (no browser extension required) ---
+
+_finished_lidl_callbacks: set[str] = set()
+
+
+def _pollers_api_base() -> str:
+    return os.environ.get("POLLERS_API_URL", "http://receipt-pollers:8001").strip().rstrip("/")
+
+
+@app.post("/connections/api/remote-login/start")
+async def api_remote_login_start(request: Request):
+    settings = get_settings()
+    sessions_dir = getattr(settings, "pollers_sessions_dir", "/data/sessions")
+    try:
+        body = await request.json()
+        source = str(body.get("source") or "").strip().lower()
+        payload: dict = {"source": source}
+        if source == "lidl":
+            payload["auth_url"] = start_lidl_oauth(sessions_dir)
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.post(f"{_pollers_api_base()}/login/start", json=payload)
+        return JSONResponse(resp.json(), status_code=resp.status_code)
+    except httpx.RequestError as e:
+        return JSONResponse(
+            {"ok": False, "error": f"Could not reach receipt-pollers service ({e}). Make sure receipt-pollers is running."},
+            status_code=502,
+        )
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+
+
+@app.get("/connections/api/remote-login/status")
+async def api_remote_login_status():
+    settings = get_settings()
+    sessions_dir = getattr(settings, "pollers_sessions_dir", "/data/sessions")
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(f"{_pollers_api_base()}/login/status")
+        data = resp.json()
+        cb = str(data.get("callback_url") or "").strip()
+        if data.get("source") == "lidl" and cb and cb not in _finished_lidl_callbacks:
+            _finished_lidl_callbacks.add(cb)
+            try:
+                finish_lidl_oauth(sessions_dir, cb)
+                data["done"] = True
+                data["state"] = "done"
+                data["message"] = "Lidl Plus Austria connected!"
+            except Exception as e:
+                data["done"] = False
+                data["state"] = "error"
+                data["error"] = str(e)
+                data["message"] = str(e)
+        return JSONResponse(data, status_code=resp.status_code, headers={"Cache-Control": "no-store"})
+    except httpx.RequestError as e:
+        return JSONResponse({"active": False, "state": "error", "error": str(e)}, status_code=502)
+
+
+@app.get("/connections/api/remote-login/frame")
+async def api_remote_login_frame():
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(f"{_pollers_api_base()}/login/frame")
+        if resp.status_code == 204:
+            return Response(status_code=204, headers={"Cache-Control": "no-store"})
+        return Response(
+            content=resp.content,
+            status_code=resp.status_code,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "no-store"},
+        )
+    except httpx.RequestError:
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/connections/api/remote-login/action")
+async def api_remote_login_action(request: Request):
+    try:
+        body = await request.json()
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(f"{_pollers_api_base()}/login/action", json=body)
+        return JSONResponse(resp.json(), status_code=resp.status_code)
+    except httpx.RequestError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=502)
+
+
+@app.post("/connections/api/remote-login/stop")
+async def api_remote_login_stop():
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(f"{_pollers_api_base()}/login/stop")
+        return JSONResponse(resp.json(), status_code=resp.status_code)
+    except httpx.RequestError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=502)
 
 
 @app.post("/queue/review")

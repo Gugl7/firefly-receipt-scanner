@@ -91,6 +91,13 @@ def _is_obi_orders_url(url: str) -> bool:
     )
 
 
+OBI_LANDING_URLS = (
+    "https://www.obi.at",
+    "https://www.obi.at/heyobi",
+    "https://www.obi.at/heyobi/customer-center",
+)
+
+
 def _obi_browser_fetch(page: Any) -> dict[str, Any]:
     js = """
     async (mediaType) => {
@@ -106,13 +113,22 @@ def _obi_browser_fetch(page: Any) -> dict[str, Any]:
       return { status: resp.status, ok: resp.ok, text };
     }
     """
-    res = page.evaluate(js, OBI_MEDIA_TYPE)
-    status = int(res.get("status") or 0)
-    if status in (401, 403):
-        raise AuthExpiredError(f"OBI session expired (HTTP {status}); reconnect OBI in Connections tab.")
-    if not res.get("ok"):
-        raise RuntimeError(f"OBI API HTTP {status}: {str(res.get('text') or '')[:200]}")
-    return json.loads(res.get("text") or "{}")
+    for attempt in range(2):
+        res = page.evaluate(js, OBI_MEDIA_TYPE)
+        status = int(res.get("status") or 0)
+        if status in (401, 403):
+            if attempt == 0:
+                # Give OBI's SPA a moment to finish silent auth refresh via reload
+                page.reload(wait_until="domcontentloaded", timeout=25000)
+                page.wait_for_timeout(2500)
+                if not _is_obi_orders_url(page.url):
+                    raise AuthExpiredError(f"OBI redirected to sign-in ({page.url}); reconnect OBI in Connections tab.")
+                continue
+            raise AuthExpiredError(f"OBI session expired (HTTP {status}); reconnect OBI in Connections tab.")
+        if not res.get("ok"):
+            raise RuntimeError(f"OBI API HTTP {status}: {str(res.get('text') or '')[:200]}")
+        return json.loads(res.get("text") or "{}")
+    raise AuthExpiredError("OBI session expired; reconnect OBI in Connections tab.")
 
 
 def test_obi_session(session_path: str) -> tuple[str, str]:
@@ -125,7 +141,7 @@ def test_obi_session(session_path: str) -> tuple[str, str]:
             session_path=session_path,
             start_url=OBI_START_URL,
             is_ready_url=_is_obi_orders_url,
-            landing_urls=("https://www.obi.at",),
+            landing_urls=OBI_LANDING_URLS,
         ) as page:
             data = _obi_browser_fetch(page)
             if not isinstance(data, dict) or data.get("purchaseGroups") is None:
@@ -166,7 +182,7 @@ def _poll_obi_browser(db: PollerDB, queue_dir: str, session_path: str, since: da
         session_path=session_path,
         start_url=OBI_START_URL,
         is_ready_url=_is_obi_orders_url,
-        landing_urls=("https://www.obi.at",),
+        landing_urls=OBI_LANDING_URLS,
     ) as page:
         data = _obi_browser_fetch(page)
     return _stage_obi_purchases(db, queue_dir, data, since)

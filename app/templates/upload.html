@@ -128,8 +128,8 @@
     {% endif %}
 
     <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px;">
-        <div id="connector-status-banner" style="flex: 1; background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.3); border-radius: 8px; padding: 10px 14px; font-size: 0.88em;">
-            🔌 <strong>1-Click Auto-Login Connector:</strong> Load the included <code>browser-extension/</code> folder once in Chrome/Brave/Edge (<code>chrome://extensions</code> → Developer mode → <em>Load unpacked</em>) so clicking <strong>Connect</strong> opens login and returns automatically with your token saved.
+        <div id="connector-status-banner" style="flex: 1; background: rgba(34, 197, 94, 0.08); border: 1px solid rgba(34, 197, 94, 0.35); border-radius: 8px; padding: 10px 14px; font-size: 0.88em;">
+            🖥️ <strong>Built-in Server Browser Sign-In:</strong> Click <strong>Connect</strong> on Lidl Plus, dm, Action, or OBI to sign in directly inside the server's persistent browser — no browser extension required (works from any desktop or phone).
         </div>
         <form action="/connections/test-all" method="post" onsubmit="showLoading()" style="margin: 0;">
             <button type="submit" class="btn" style="padding: 9px 14px; margin: 0; font-size: 0.88em;">🔍 Test All Connections</button>
@@ -187,11 +187,11 @@
 
         <div style="margin-top: 12px;">
             {% if conn.auth_type == 'lidl_oauth' %}
-                <button type="button" class="btn" onclick="startAutoConnect('lidl')" style="padding: 8px 14px; margin: 0; font-size: 0.9em;">
+                <button type="button" class="btn" onclick="openRemoteLogin('lidl', 'Lidl Plus Austria')" style="padding: 8px 14px; margin: 0; font-size: 0.9em;">
                     {% if conn.connected %}Reconnect Lidl Plus{% else %}Connect Lidl Plus{% endif %}
                 </button>
                 <details style="margin-top: 10px; font-size: 0.84em; opacity: 0.85;">
-                    <summary style="cursor: pointer;">Manual fallback (without browser extension)</summary>
+                    <summary style="cursor: pointer;">Manual fallback (copy callback URL)</summary>
                     <div style="margin-top: 8px;">
                         <form action="/connections/lidl/start" method="post" style="margin: 0 0 8px 0;">
                             <button type="submit" style="padding: 5px 10px; cursor: pointer;">Generate Sign-In Link</button>
@@ -209,7 +209,7 @@
                 </details>
 
             {% elif conn.auth_type == 'browser_session' %}
-                <button type="button" class="btn" onclick="startAutoConnect('{{ conn.id }}')" style="padding: 8px 14px; margin: 0; font-size: 0.9em;">
+                <button type="button" class="btn" onclick="openRemoteLogin('{{ conn.id }}', '{{ conn.title }}')" style="padding: 8px 14px; margin: 0; font-size: 0.9em;">
                     {% if conn.connected %}Reconnect {{ conn.title }}{% else %}Connect {{ conn.title }}{% endif %}
                 </button>
                 <details style="margin-top: 10px; font-size: 0.84em; opacity: 0.85;">
@@ -297,6 +297,36 @@
     {% endfor %}
 </div>
 
+<!-- Built-in Interactive Playwright Remote Login Modal -->
+<div id="remote-login-modal" class="remote-login-modal" style="display: none;">
+    <div class="remote-login-dialog">
+        <div class="remote-login-header">
+            <div>
+                <strong id="remote-login-title">Sign In</strong>
+                <div id="remote-login-status" class="remote-login-status">Starting server browser...</div>
+            </div>
+            <div class="remote-login-header-btns">
+                <button type="button" class="remote-hdr-btn" onclick="sendRemoteAction({type:'back'})" title="Back">←</button>
+                <button type="button" class="remote-hdr-btn" onclick="sendRemoteAction({type:'reload'})" title="Reload">↻</button>
+                <button type="button" class="remote-hdr-btn remote-hdr-close" onclick="closeRemoteLogin()" title="Close">✕</button>
+            </div>
+        </div>
+        <div id="remote-login-url" class="remote-login-url">about:blank</div>
+        <div class="remote-screen-wrap" id="remote-screen-wrap" tabindex="0">
+            <div id="remote-screen-placeholder" class="remote-screen-placeholder">⏳ Starting headless Chromium on server...</div>
+            <img id="remote-login-screen" class="remote-login-screen" alt="Remote browser view" style="display: none;" draggable="false">
+        </div>
+        <div class="remote-input-bar">
+            <input type="text" id="remote-type-input" class="remote-type-input" placeholder="Click a field above, then type/paste email, password, or 2FA code here (or type directly on screen)..." autocomplete="off">
+            <button type="button" class="remote-bar-btn" id="remote-mask-btn" onclick="toggleRemoteInputMask()" title="Hide/show password while typing">👁️</button>
+            <button type="button" class="remote-bar-btn remote-bar-primary" onclick="sendRemoteTypedText()">Send</button>
+            <button type="button" class="remote-bar-btn" onclick="sendRemoteAction({type:'key', key:'Tab'})" title="Tab to next field">Tab ⇥</button>
+            <button type="button" class="remote-bar-btn" onclick="sendRemoteAction({type:'key', key:'Enter'})" title="Press Enter">Enter ↵</button>
+            <button type="button" class="remote-bar-btn" onclick="sendRemoteAction({type:'key', key:'Backspace'})" title="Backspace">⌫</button>
+        </div>
+    </div>
+</div>
+
 <div id="loading" class="loading">
     <p id="loading-text">Processing receipt... This may take a minute. Please don't close this page.</p>
     <p>If this takes too long, you can try again with a smaller or clearer image.</p>
@@ -375,15 +405,13 @@
         }
     }
 
-    function updateConnectorBanner() {
-        const banner = document.getElementById('connector-status-banner');
-        if (!banner) return;
-        if (document.documentElement.dataset.fireflyConnector === 'ready') {
-            banner.style.background = 'rgba(34, 197, 94, 0.1)';
-            banner.style.borderColor = 'rgba(34, 197, 94, 0.35)';
-            banner.innerHTML = '✅ <strong>Auto-Login Connector active</strong> — click <strong>Connect</strong> on any store to sign in and sync automatically.';
-        }
-    }
+    let remoteLoginOpen = false;
+    let remoteViewportW = 1024;
+    let remoteViewportH = 700;
+    let remoteFrameTimer = null;
+    let remoteStatusTimer = null;
+    let remoteLastBlobUrl = null;
+    let remoteScrollCooldown = 0;
 
     function showConnectorMessage(text, isError) {
         const box = document.getElementById('connector-live-msg');
@@ -395,32 +423,220 @@
         box.textContent = text;
     }
 
-    function startAutoConnect(source) {
-        if (document.documentElement.dataset.fireflyConnector !== 'ready') {
-            showConnectorMessage(
-                'Load the browser-extension/ folder in chrome://extensions (Developer mode → Load unpacked) once to enable 1-click automatic login & token return.',
-                true
-            );
-            return;
+    async function openRemoteLogin(source, title) {
+        const modal = document.getElementById('remote-login-modal');
+        const titleEl = document.getElementById('remote-login-title');
+        const statusEl = document.getElementById('remote-login-status');
+        const urlEl = document.getElementById('remote-login-url');
+        const imgEl = document.getElementById('remote-login-screen');
+        const phEl = document.getElementById('remote-screen-placeholder');
+
+        if (!modal) return;
+        titleEl.textContent = `Connect ${title || source}`;
+        statusEl.textContent = 'Starting server browser...';
+        statusEl.style.color = '#93c5fd';
+        urlEl.textContent = 'Loading...';
+        imgEl.style.display = 'none';
+        phEl.style.display = 'flex';
+        phEl.textContent = '⏳ Starting headless Chromium on server...';
+        modal.style.display = 'flex';
+        document.body.style.overflow = 'hidden';
+        remoteLoginOpen = true;
+
+        try {
+            const resp = await fetch('/connections/api/remote-login/start', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ source }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) {
+                throw new Error(data.error || `HTTP ${resp.status}`);
+            }
+            if (data.width) remoteViewportW = data.width;
+            if (data.height) remoteViewportH = data.height;
+            statusEl.textContent = data.message || 'Sign in below — closes automatically when connected.';
+            pollRemoteFrame();
+            pollRemoteStatus();
+        } catch (err) {
+            statusEl.textContent = `Error: ${err.message || err}`;
+            statusEl.style.color = '#fca5a5';
+            phEl.textContent = `⚠️ ${err.message || err}`;
         }
-        showConnectorMessage(`Opening ${source} sign-in tab... Sign in there and this page will update automatically.`, false);
-        window.postMessage({ type: 'FIREFLY_CONNECT_START', source: source }, '*');
     }
 
-    window.addEventListener('firefly-connector-ready', updateConnectorBanner);
-    window.addEventListener('message', function(event) {
-        if (event.source !== window || !event.data) return;
-        if (event.data.type === 'FIREFLY_CONNECT_DONE') {
-            showConnectorMessage(`Connected ${event.data.source}! Reloading...`, false);
-            window.location.href = '/?tab=connections';
-        } else if (event.data.type === 'FIREFLY_CONNECT_ERROR') {
-            showConnectorMessage(`Connection error (${event.data.source}): ${event.data.error}`, true);
+    async function closeRemoteLogin(skipStop) {
+        remoteLoginOpen = false;
+        if (remoteFrameTimer) { clearTimeout(remoteFrameTimer); remoteFrameTimer = null; }
+        if (remoteStatusTimer) { clearTimeout(remoteStatusTimer); remoteStatusTimer = null; }
+        if (remoteLastBlobUrl) {
+            URL.revokeObjectURL(remoteLastBlobUrl);
+            remoteLastBlobUrl = null;
         }
-    });
+        const modal = document.getElementById('remote-login-modal');
+        if (modal) modal.style.display = 'none';
+        document.body.style.overflow = '';
+        if (!skipStop) {
+            try {
+                await fetch('/connections/api/remote-login/stop', { method: 'POST' });
+            } catch (_) {}
+        }
+    }
+
+    async function pollRemoteFrame() {
+        if (!remoteLoginOpen) return;
+        try {
+            const resp = await fetch(`/connections/api/remote-login/frame?t=${Date.now()}`, { cache: 'no-store' });
+            if (resp.status === 200 && remoteLoginOpen) {
+                const blob = await resp.blob();
+                if (blob.size > 0 && remoteLoginOpen) {
+                    const nextUrl = URL.createObjectURL(blob);
+                    const imgEl = document.getElementById('remote-login-screen');
+                    const phEl = document.getElementById('remote-screen-placeholder');
+                    if (imgEl) {
+                        imgEl.src = nextUrl;
+                        imgEl.style.display = 'block';
+                    }
+                    if (phEl) phEl.style.display = 'none';
+                    if (remoteLastBlobUrl) URL.revokeObjectURL(remoteLastBlobUrl);
+                    remoteLastBlobUrl = nextUrl;
+                }
+            }
+        } catch (_) {}
+        if (remoteLoginOpen) {
+            remoteFrameTimer = setTimeout(pollRemoteFrame, 280);
+        }
+    }
+
+    async function pollRemoteStatus() {
+        if (!remoteLoginOpen) return;
+        try {
+            const resp = await fetch(`/connections/api/remote-login/status?t=${Date.now()}`, { cache: 'no-store' });
+            if (resp.ok && remoteLoginOpen) {
+                const data = await resp.json();
+                const statusEl = document.getElementById('remote-login-status');
+                const urlEl = document.getElementById('remote-login-url');
+                if (urlEl && data.url) urlEl.textContent = data.url;
+                if (statusEl && data.message) statusEl.textContent = data.message;
+
+                if (data.done) {
+                    if (statusEl) {
+                        statusEl.textContent = `✅ ${data.message || 'Connected!'} Reloading...`;
+                        statusEl.style.color = '#86efac';
+                    }
+                    setTimeout(() => {
+                        closeRemoteLogin(true);
+                        window.location.href = '/?tab=connections';
+                    }, 900);
+                    return;
+                }
+                if (data.state === 'error') {
+                    if (statusEl) {
+                        statusEl.textContent = `⚠️ ${data.error || data.message || 'Login failed'}`;
+                        statusEl.style.color = '#fca5a5';
+                    }
+                    return;
+                }
+            }
+        } catch (_) {}
+        if (remoteLoginOpen) {
+            remoteStatusTimer = setTimeout(pollRemoteStatus, 900);
+        }
+    }
+
+    async function sendRemoteAction(payload) {
+        if (!remoteLoginOpen) return;
+        try {
+            await fetch('/connections/api/remote-login/action', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+        } catch (_) {}
+    }
+
+    function sendRemoteTypedText() {
+        const inp = document.getElementById('remote-type-input');
+        if (!inp || !inp.value) return;
+        const txt = inp.value;
+        inp.value = '';
+        sendRemoteAction({ type: 'type', text: txt });
+    }
+
+    function toggleRemoteInputMask() {
+        const inp = document.getElementById('remote-type-input');
+        const btn = document.getElementById('remote-mask-btn');
+        if (!inp) return;
+        if (inp.type === 'password') {
+            inp.type = 'text';
+            if (btn) btn.textContent = '👁️';
+        } else {
+            inp.type = 'password';
+            if (btn) btn.textContent = '🔒';
+        }
+    }
 
     document.addEventListener('DOMContentLoaded', function() {
         setMode("{{ active_tab or 'files' }}");
-        updateConnectorBanner();
+
+        const imgEl = document.getElementById('remote-login-screen');
+        const wrapEl = document.getElementById('remote-screen-wrap');
+        const typeInp = document.getElementById('remote-type-input');
+
+        if (imgEl) {
+            imgEl.addEventListener('click', function(e) {
+                const rect = imgEl.getBoundingClientRect();
+                if (!rect.width || !rect.height) return;
+                const x = Math.round(((e.clientX - rect.left) / rect.width) * remoteViewportW);
+                const y = Math.round(((e.clientY - rect.top) / rect.height) * remoteViewportH);
+                if (wrapEl) wrapEl.focus();
+                sendRemoteAction({ type: 'click', x, y });
+            });
+            imgEl.addEventListener('dblclick', function(e) {
+                const rect = imgEl.getBoundingClientRect();
+                if (!rect.width || !rect.height) return;
+                const x = Math.round(((e.clientX - rect.left) / rect.width) * remoteViewportW);
+                const y = Math.round(((e.clientY - rect.top) / rect.height) * remoteViewportH);
+                sendRemoteAction({ type: 'dblclick', x, y });
+            });
+            imgEl.addEventListener('wheel', function(e) {
+                e.preventDefault();
+                const now = Date.now();
+                if (now - remoteScrollCooldown < 120) return;
+                remoteScrollCooldown = now;
+                sendRemoteAction({ type: 'scroll', delta_y: Math.sign(e.deltaY) * 280 });
+            }, { passive: false });
+        }
+
+        if (typeInp) {
+            typeInp.addEventListener('keydown', function(e) {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (typeInp.value) {
+                        sendRemoteTypedText();
+                    } else {
+                        sendRemoteAction({ type: 'key', key: 'Enter' });
+                    }
+                }
+            });
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (!remoteLoginOpen) return;
+            if (e.key === 'Escape') {
+                closeRemoteLogin();
+                return;
+            }
+            if (document.activeElement === typeInp) return;
+            const specialKeys = ['Enter', 'Backspace', 'Tab', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+            if (specialKeys.includes(e.key)) {
+                e.preventDefault();
+                sendRemoteAction({ type: 'key', key: e.key });
+            } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                e.preventDefault();
+                sendRemoteAction({ type: 'type', text: e.key });
+            }
+        });
     });
 
     function updateFileCount(input) {

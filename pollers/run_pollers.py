@@ -34,6 +34,7 @@ from pollers.common import (
 from pollers.dm_poller import poll_dm, test_dm_session
 from pollers.joe_poller import poll_joe_nextcloud
 from pollers.obi_poller import poll_obi, test_obi_session
+from pollers.remote_login import RemoteLoginManager
 from pollers.revolut_poller import poll_revolut
 
 LIDL_TOKEN_URL = "https://accounts.lidl.com/connect/token"
@@ -383,12 +384,15 @@ def run_once(only_sources: list[str] | None = None) -> int:
 
 def _start_control_server(sessions_dir: str, port: int) -> ThreadingHTTPServer | None:
     """
-    Internal HTTP server (Docker network only) so `receipt-scanner`'s "Test Connection"
-    button can verify dm/Action/OBI inside the persistent Chromium profile.
+    Internal HTTP server (Docker network only) so `receipt-scanner` can:
+      - verify dm/Action/OBI inside their persistent Chromium profiles (`POST /test/<source>`)
+      - drive interactive remote login sessions (`POST /login/start`, `GET /login/status`,
+        `GET /login/frame`, `POST /login/action`, `POST /login/stop`).
     """
     if port <= 0:
         return None
 
+    login_mgr = RemoteLoginManager(sessions_dir)
     testers = {
         "dm": (test_dm_session, "dm_state.json"),
         "action": (test_action_session, "action_state.json"),
@@ -399,22 +403,77 @@ def _start_control_server(sessions_dir: str, port: int) -> ThreadingHTTPServer |
         def log_message(self, format: str, *args: object) -> None:
             return
 
+        def _read_json_body(self) -> dict:
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                length = 0
+            if length <= 0:
+                return {}
+            raw = self.rfile.read(min(length, 1024 * 1024))
+            try:
+                data = json.loads(raw.decode("utf-8"))
+                return data if isinstance(data, dict) else {}
+            except Exception:
+                return {}
+
         def _send_json(self, code: int, payload: dict) -> None:
             raw = json.dumps(payload).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(raw)
 
         def do_GET(self) -> None:
-            if self.path == "/health":
+            path = self.path.split("?", 1)[0].rstrip("/") or "/"
+            if path == "/health":
                 self._send_json(200, {"ok": True})
+                return
+            if path == "/login/status":
+                self._send_json(200, login_mgr.get_status())
+                return
+            if path == "/login/frame":
+                frame = login_mgr.get_frame()
+                if not frame:
+                    self.send_response(204)
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(frame)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(frame)
                 return
             self._send_json(404, {"error": "not_found"})
 
         def do_POST(self) -> None:
-            m = re.match(r"^/test/([a-z0-9_-]+)/?$", self.path.strip().lower())
+            path = self.path.split("?", 1)[0].rstrip("/") or "/"
+            if path == "/login/start":
+                body = self._read_json_body()
+                try:
+                    st = login_mgr.start(
+                        source=str(body.get("source") or ""),
+                        auth_url=str(body.get("auth_url") or ""),
+                    )
+                    self._send_json(200, {"ok": True, **st})
+                except Exception as e:
+                    self._send_json(400, {"ok": False, "error": str(e)})
+                return
+            if path == "/login/action":
+                body = self._read_json_body()
+                res = login_mgr.enqueue_action(body)
+                self._send_json(200 if res.get("ok") else 400, res)
+                return
+            if path == "/login/stop":
+                st = login_mgr.stop()
+                self._send_json(200, {"ok": True, **st})
+                return
+
+            m = re.match(r"^/test/([a-z0-9_-]+)$", path.lower())
             if not m:
                 self._send_json(404, {"error": "not_found"})
                 return

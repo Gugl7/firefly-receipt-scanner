@@ -1010,4 +1010,155 @@ input:focus, select:focus, textarea:focus {
     font-style: italic;
 }
 
+/* Built-in Playwright Remote Login Modal */
+.remote-login-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    background: rgba(15, 23, 42, 0.78);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 12px;
+}
+
+.remote-login-dialog {
+    width: 100%;
+    max-width: 1048px;
+    max-height: 95vh;
+    background: #0f172a;
+    color: #f8fafc;
+    border-radius: 12px;
+    border: 1px solid #334155;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+}
+
+.remote-login-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    background: #1e293b;
+    border-bottom: 1px solid #334155;
+}
+
+.remote-login-status {
+    font-size: 12px;
+    color: #93c5fd;
+    margin-top: 2px;
+}
+
+.remote-login-header-btns {
+    display: flex;
+    gap: 6px;
+}
+
+.remote-hdr-btn {
+    background: #334155;
+    color: #f8fafc;
+    border: none;
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 14px;
+    cursor: pointer;
+}
+
+.remote-hdr-btn:hover {
+    background: #475569;
+}
+
+.remote-hdr-close:hover {
+    background: #dc2626;
+}
+
+.remote-login-url {
+    background: #020617;
+    color: #94a3b8;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    padding: 5px 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    border-bottom: 1px solid #1e293b;
+}
+
+.remote-screen-wrap {
+    position: relative;
+    background: #020617;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: auto;
+    flex: 1;
+    min-height: 320px;
+    outline: none;
+}
+
+.remote-screen-placeholder {
+    padding: 40px 20px;
+    color: #cbd5e1;
+    font-size: 14px;
+    text-align: center;
+}
+
+.remote-login-screen {
+    display: block;
+    max-width: 100%;
+    max-height: 70vh;
+    width: auto;
+    height: auto;
+    cursor: pointer;
+    user-select: none;
+}
+
+.remote-input-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 10px 12px;
+    background: #1e293b;
+    border-top: 1px solid #334155;
+}
+
+.remote-type-input {
+    flex: 1;
+    min-width: 180px;
+    padding: 7px 10px;
+    border-radius: 6px;
+    border: 1px solid #475569;
+    background: #0f172a;
+    color: #f8fafc;
+    font-size: 13px;
+}
+
+.remote-bar-btn {
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px solid #475569;
+    background: #334155;
+    color: #f8fafc;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.remote-bar-btn:hover {
+    background: #475569;
+}
+
+.remote-bar-primary {
+    background: #2563eb;
+    border-color: #2563eb;
+}
+
+.remote-bar-primary:hover {
+    background: #1d4ed8;
+}
+
+
  

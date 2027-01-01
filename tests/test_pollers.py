@@ -15,7 +15,7 @@ for mod in ["httpx"]:
 
 from app.queue_inbox import load_queued_json_receipt, summarize_queue
 from pollers.action_poller import build_action_receipt_payload
-from pollers.browser_session import normalize_playwright_cookie
+from pollers.browser_session import _restore_session_cookies, normalize_playwright_cookie
 from pollers.common import PollerDB, stage_json
 from pollers.dm_poller import filter_dm_store_receipts
 from pollers.joe_poller import parse_webdav_propfind
@@ -223,6 +223,29 @@ def test_normalize_playwright_cookie():
     assert c["httpOnly"] is True
     assert c["expires"] == 1800000000.5
     assert normalize_playwright_cookie({"name": "", "domain": "dm.at"}) is None
+
+    # Verify session-only cookies (expires=-1) are restored across Chromium restarts without overwriting persistent ones
+    with tempfile.TemporaryDirectory() as root:
+        sp = os.path.join(root, "obi_state.json")
+        with open(sp, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "cookies": [
+                        {"name": "OBI_SID", "value": "sess123", "domain": ".obi.at", "path": "/", "expires": -1},
+                        {"name": "OBI_PERSIST", "value": "old", "domain": ".obi.at", "path": "/", "expires": 1900000000},
+                    ]
+                },
+                f,
+            )
+        ctx = MagicMock()
+        ctx.cookies.return_value = [
+            {"name": "OBI_PERSIST", "value": "fresh", "domain": ".obi.at", "path": "/", "expires": 1900000000}
+        ]
+        _restore_session_cookies(ctx, sp)
+        ctx.add_cookies.assert_called_once()
+        restored = ctx.add_cookies.call_args[0][0]
+        assert len(restored) == 1 and restored[0]["name"] == "OBI_SID"
+
     print("Playwright cookie normalization test passed!")
 
 
