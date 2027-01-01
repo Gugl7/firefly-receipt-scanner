@@ -18,6 +18,7 @@ from app.connections import (
     extract_oauth_code,
     finish_lidl_oauth,
     get_connections_status,
+    normalize_nextcloud_webdav_url,
     save_browser_session,
     select_revolut_account,
     start_lidl_oauth,
@@ -144,6 +145,13 @@ def test_live_connection_check_and_health_badges():
         save_browser_session(sdir, "action", json.dumps({"cookies": [{"name": "sid", "value": "new", "domain": ".action.com"}]}).encode())
         cards2 = {c["id"]: c for c in get_connections_status(sdir, qdir)}
         assert cards2["action"]["health_state"] == ""
+
+        # Browser Nextcloud Files URL auto-converts to WebDAV endpoint
+        converted = normalize_nextcloud_webdav_url(
+            "https://nextcloud.mgugleta.com/index.php/apps/files/files/119832?dir=/Photos/Receipts/joe%20app",
+            "gugl",
+        )
+        assert converted == "https://nextcloud.mgugleta.com/remote.php/dav/files/gugl/Photos/Receipts/joe%20app", converted
 
     print("Live connection check & health badge tests passed!")
 

@@ -733,6 +733,24 @@ def test_all_connections(sessions_dir: str, queue_dir: str) -> dict[str, dict[st
     return results
 
 
+def normalize_nextcloud_webdav_url(raw_url: str, username: str) -> str:
+    """Convert a pasted Nextcloud Files browser URL (?dir=...) into its WebDAV endpoint."""
+    from urllib.parse import quote, unquote
+
+    url = (raw_url or "").strip().rstrip("/")
+    parsed = urlparse(url)
+    if "/remote.php/dav/" in parsed.path:
+        return url
+    if "/apps/files" in parsed.path:
+        qs = parse_qs(parsed.query)
+        folder = (qs.get("dir") or [""])[0].strip()
+        clean_dir = quote(unquote(folder).strip("/"), safe="/")
+        user_seg = quote(username.strip(), safe="")
+        origin = f"{parsed.scheme}://{parsed.netloc}"
+        return f"{origin}/remote.php/dav/files/{user_seg}/{clean_dir}".rstrip("/")
+    return url
+
+
 def save_joe_nextcloud_config(
     sessions_dir: str,
     webdav_url: str,
@@ -741,9 +759,9 @@ def save_joe_nextcloud_config(
     delete_after_queue: bool = False,
 ) -> dict[str, Any]:
     """Save Nextcloud WebDAV credentials for jö Bonus Club folder polling."""
-    url = (webdav_url or "").strip().rstrip("/")
     user = (username or "").strip()
     pw = (password or "").strip()
+    url = normalize_nextcloud_webdav_url(webdav_url, user)
     if not url.startswith("http"):
         raise ValueError("WebDAV URL must start with https:// or http:// (e.g. https://cloud.example.com/remote.php/dav/files/user/Receipts/joe)")
     if not user or not pw:
