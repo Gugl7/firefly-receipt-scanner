@@ -1,14 +1,12 @@
-import base64
 import io
 import os
 import re
-import textwrap
 
 try:
     from fastapi import UploadFile
 except ImportError:
     UploadFile = object
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageOps
 
 try:
     import pypdfium2 as pdfium
@@ -208,90 +206,3 @@ def prepare_ocr_image(
         img = img.resize(new_size, Image.LANCZOS)
 
     return img
-
-
-def _load_receipt_font(size: int = 18):
-    """Load a crisp monospace font if available, falling back to Pillow's default font."""
-    for path in (
-        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
-        "/usr/share/fonts/truetype/freefont/FreeMono.ttf",
-    ):
-        if os.path.isfile(path):
-            try:
-                return ImageFont.truetype(path, size=size)
-            except Exception:
-                pass
-    try:
-        return ImageFont.load_default(size=size)
-    except TypeError:
-        return ImageFont.load_default()
-
-
-def render_receipt_text_image(ocr_text: str) -> tuple[str, str]:
-    """
-    Render structured receipt text (from Action, OBI, Lidl, Revolut JSON pollers)
-    into a clean thermal-style receipt preview image using Pillow (no Chromium needed).
-
-    Returns:
-        (preview_jpeg_base64, attachment_png_base64)
-    """
-    raw_lines = (ocr_text or "").splitlines()
-    wrapped: list[str] = []
-    for ln in raw_lines:
-        ln = ln.rstrip()
-        if not ln:
-            wrapped.append("")
-        else:
-            wrapped.extend(textwrap.wrap(ln, width=48) or [""])
-    if not wrapped:
-        wrapped = ["Receipt"]
-
-    font = _load_receipt_font(size=18)
-    bold_font = _load_receipt_font(size=20)
-
-    pad_x = 28
-    pad_y = 26
-    line_gap = 7
-
-    dummy = Image.new("RGB", (10, 10), "white")
-    draw_m = ImageDraw.Draw(dummy)
-    max_w = 460
-    line_heights: list[int] = []
-    for idx, line in enumerate(wrapped):
-        fnt = bold_font if idx == 0 else font
-        bbox = draw_m.textbbox((0, 0), line or "Ag", font=fnt)
-        w = int(bbox[2] - bbox[0])
-        h = max(16, int(bbox[3] - bbox[1]))
-        if w > max_w:
-            max_w = w
-        line_heights.append(h)
-
-    img_w = int(min(900, max_w + pad_x * 2))
-    img_h = int(sum(line_heights) + line_gap * max(0, len(wrapped) - 1) + pad_y * 2 + 12)
-
-    img = Image.new("RGB", (img_w, img_h), (255, 255, 255))
-    draw = ImageDraw.Draw(img)
-    # Subtle paper border
-    draw.rectangle([(4, 4), (img_w - 5, img_h - 5)], outline=(215, 220, 228), width=2)
-
-    y = pad_y
-    for idx, line in enumerate(wrapped):
-        fnt = bold_font if idx == 0 else font
-        color = (15, 23, 42) if idx == 0 else (30, 41, 59)
-        if line:
-            draw.text((pad_x, int(y)), line, fill=color, font=fnt)
-        y += line_heights[idx] + line_gap
-        if idx == 0:
-            draw.line([(pad_x, int(y - 2)), (img_w - pad_x, int(y - 2))], fill=(203, 213, 225), width=1)
-            y += 6
-
-    jpg_buf = io.BytesIO()
-    img.save(jpg_buf, format="JPEG", quality=90)
-    png_buf = io.BytesIO()
-    img.save(png_buf, format="PNG")
-
-    return (
-        base64.b64encode(jpg_buf.getvalue()).decode("ascii"),
-        base64.b64encode(png_buf.getvalue()).decode("ascii"),
-    )

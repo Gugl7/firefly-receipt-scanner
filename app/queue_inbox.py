@@ -9,10 +9,8 @@ either directly or inside a source-named subfolder (e.g. /data/queue/lidl/,
 
 import json
 import os
-import traceback
 from typing import Any
 
-from .image_utils import build_attachment_filename, render_receipt_text_image
 from .receipt_parser import extract_date_and_time
 
 SUPPORTED_QUEUE_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png", ".webp", ".json"}
@@ -45,23 +43,6 @@ def load_queued_json_receipt(
             date_str = parsed_date
         if not time_str and parsed_time:
             time_str = parsed_time
-
-    # Render a clean thermal-style receipt preview image so queued JSON receipts
-    # (Action, OBI, Lidl, Revolut) look and attach identically to uploaded receipt photos.
-    if not image_b64 and ocr_text.strip():
-        try:
-            image_b64, rendered_png_b64 = render_receipt_text_image(ocr_text)
-            print(f"[QueueInbox] Rendered preview image for {store_name} ({len(image_b64)} b64 chars)")
-            if not orig_b64:
-                orig_b64 = rendered_png_b64
-                orig_fname = build_attachment_filename(
-                    store_name=store_name,
-                    date_str=date_str,
-                    original_filename="receipt.png",
-                )
-        except Exception as e:
-            print(f"Warning: Could not render receipt preview image: {e}")
-            traceback.print_exc()
 
     return {
         "date": date_str,

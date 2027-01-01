@@ -30,8 +30,8 @@
 {% endif %}
 
 {% if extracted_data.ocr_text %}
-<details class="ocr-output-details">
-    <summary class="ocr-output-summary">📝 Extracted OCR Text ({{ extracted_data.ocr_text|length }} chars)</summary>
+<details class="ocr-output-details" {% if not extracted_data.image_base64 %}open{% endif %}>
+    <summary class="ocr-output-summary">📝 Extracted Receipt Text ({{ extracted_data.ocr_text|length }} chars)</summary>
     <pre class="ocr-output-pre">{{ extracted_data.ocr_text }}</pre>
 </details>
 {% endif %}
@@ -239,7 +239,7 @@
             <a href="{% if batch_id %}/?cancel_batch={{ batch_id }}{% else %}/{% endif %}" class="btn btn-secondary">Cancel Batch</a>
         {% else %}
             <button type="submit" id="submit-btn" class="btn">Create Transaction</button>
-            <button type="button" class="btn btn-warning" id="skip-single-btn" onclick="skipSingle()" style="{% if not duplicates %}display: none;{% endif %}">Skip</button>
+            <button type="button" class="btn btn-warning" id="skip-single-btn" onclick="skipSingle()" style="{% if not duplicates and not batch_id %}display: none;{% endif %}">Skip</button>
             <a href="{% if batch_id %}/?cancel_batch={{ batch_id }}{% else %}/{% endif %}" class="btn btn-secondary">Cancel</a>
         {% endif %}
     </div>
@@ -322,8 +322,16 @@
     }
 
     function skipSingle() {
-        if (confirm("Skip this transaction and return to upload?")) {
-            window.location.href = "{% if batch_id %}/?cancel_batch={{ batch_id }}{% else %}/{% endif %}";
+        if (confirm("Skip this transaction and remove it from the queue?")) {
+            {% if batch_id %}
+            document.getElementById('form-action').value = 'skip';
+            const form = document.getElementById('review-form');
+            form.noValidate = true;
+            showLoading('Skipping transaction...');
+            form.submit();
+            {% else %}
+            window.location.href = "/";
+            {% endif %}
         }
     }
 
@@ -722,7 +730,9 @@
                 } else {
                     hasDuplicates = false;
                     if (warningEl) warningEl.style.display = 'none';
+                    {% if not batch_id %}
                     if (skipSingleBtn) skipSingleBtn.style.display = 'none';
+                    {% endif %}
                 }
             } catch (err) {
                 console.error('Error checking duplicates:', err);

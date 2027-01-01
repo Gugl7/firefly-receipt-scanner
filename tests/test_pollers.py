@@ -161,9 +161,8 @@ def test_poller_db_and_queue_json_roundtrip():
         assert loaded["date"] == "2026-12-18", f"Expected repaired date 2026-12-18, got {loaded['date']}"
         assert loaded["time"] == "14:02"
         assert loaded["available_categories"] == ["Groceries"]
-        assert loaded["image_base64"] != ""
-        assert loaded["original_file_base64"] != ""
-        assert loaded["original_filename"].endswith(".png")
+        assert loaded["image_base64"] == ""
+        assert "Action · Wien" in loaded["ocr_text"]
     print("PollerDB and queue JSON roundtrip tests passed!")
 
 
