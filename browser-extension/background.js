@@ -93,25 +93,49 @@ async function probeStoreAuthenticated(tabId, source) {
           let token = null;
           if (window.DmAuthenticationApi.getAccessToken) {
             try {
-              token = await window.DmAuthenticationApi.getAccessToken();
+              const t = await window.DmAuthenticationApi.getAccessToken();
+              if (typeof t === 'string' && t.trim()) token = t.trim();
             } catch (_) {}
           }
-          const r = await window.DmAuthenticationApi.authFetch(
-            'https://purchasehistory-prod.services.dmtech.com/v1/purchasehistory?size=1',
-            { headers: { Src: 'web' } }
-          );
-          if (!r.ok) return { ready: false };
-          // Also capture localStorage auth/OIDC entries so dm_poller can refresh short-lived tokens
-          const ls = [];
-          try {
-            for (let i = 0; i < localStorage.length; i++) {
-              const k = localStorage.key(i);
-              const v = localStorage.getItem(k);
-              if (k && v && /token|oidc|auth/i.test(k + v)) {
-                ls.push({ name: k, value: v });
+          // Intercept the exact Authorization header injected by DmAuthenticationApi.authFetch
+          const origFetch = window.fetch;
+          window.fetch = function(input, init) {
+            try {
+              const hdrs = (init && init.headers) || (input && input.headers);
+              if (hdrs) {
+                const authVal = typeof hdrs.get === 'function'
+                  ? (hdrs.get('Authorization') || hdrs.get('authorization'))
+                  : (hdrs.Authorization || hdrs.authorization);
+                if (typeof authVal === 'string' && authVal.toLowerCase().startsWith('bearer ')) {
+                  token = authVal.slice(7).trim();
+                }
               }
-            }
-          } catch (_) {}
+            } catch (_) {}
+            return origFetch.apply(this, arguments);
+          };
+          let r;
+          try {
+            r = await window.DmAuthenticationApi.authFetch(
+              'https://purchasehistory-prod.services.dmtech.com/v1/purchasehistory?size=1',
+              { headers: { Src: 'web' } }
+            );
+          } finally {
+            window.fetch = origFetch;
+          }
+          if (!r.ok) return { ready: false };
+          // Also capture localStorage + sessionStorage auth/OIDC entries for refresh
+          const ls = [];
+          for (const store of [localStorage, sessionStorage]) {
+            try {
+              for (let i = 0; i < store.length; i++) {
+                const k = store.key(i);
+                const v = store.getItem(k);
+                if (k && v && /token|oidc|auth|dm/i.test(k + v)) {
+                  ls.push({ name: k, value: v });
+                }
+              }
+            } catch (_) {}
+          }
           return { ready: true, dm_access_token: token || null, localStorage: ls };
         }
 
@@ -198,7 +222,9 @@ async function checkBrowserStoreTab(tabId) {
 
   flow.finishing = true;
   try {
-    const rawCookies = await chrome.cookies.getAll({ domain: cfg.cookieDomain });
+    const domains = flow.source === 'dm' ? ['dm.at', 'dm.de', 'dmtech.com'] : [cfg.cookieDomain];
+    const cookieLists = await Promise.all(domains.map((d) => chrome.cookies.getAll({ domain: d })));
+    const rawCookies = cookieLists.flat();
     const cookies = rawCookies.map((c) => ({
       name: c.name,
       value: c.value,

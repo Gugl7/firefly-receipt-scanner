@@ -12,6 +12,7 @@
   ],
   "host_permissions": [
     "https://*.dm.at/*",
+    "https://*.dm.de/*",
     "https://*.dmtech.com/*",
     "https://*.action.com/*",
     "https://*.obi.at/*",

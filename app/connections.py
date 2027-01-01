@@ -624,7 +624,24 @@ def test_connection(sessions_dir: str, queue_dir: str, source: str) -> dict[str,
             if not state:
                 return _record_health(sessions_dir, src, "not_configured", "Not connected")
             cookies = _extract_cookies(state, "dm.at")
+            cookies.update(_extract_cookies(state, "dmtech.com"))
             bearer = str(state.get("dm_access_token") or "").strip()
+            if not bearer:
+                for origin in state.get("origins") or []:
+                    for entry in origin.get("localStorage") or []:
+                        val = str(entry.get("value") or "")
+                        if "access_token" in val or "accessToken" in val:
+                            try:
+                                parsed = json.loads(val)
+                                if isinstance(parsed, dict):
+                                    tok = parsed.get("access_token") or parsed.get("accessToken")
+                                    if isinstance(tok, str) and tok.strip():
+                                        bearer = tok.strip()
+                                        break
+                            except Exception:
+                                pass
+                    if bearer:
+                        break
             headers = {
                 "Src": "web",
                 "Accept": "application/json",
@@ -641,7 +658,8 @@ def test_connection(sessions_dir: str, queue_dir: str, source: str) -> dict[str,
                     headers=headers,
                 )
             if resp.status_code in (401, 403):
-                return _record_health(sessions_dir, src, "expired", f"dm session/token expired (HTTP {resp.status_code}). Click Reconnect dm.")
+                hint = " (no bearer token captured — reload Chrome extension and reconnect dm)" if not bearer else ""
+                return _record_health(sessions_dir, src, "expired", f"dm session/token expired (HTTP {resp.status_code}){hint}.")
             if resp.status_code >= 400:
                 return _record_health(sessions_dir, src, "error", f"dm API returned HTTP {resp.status_code}")
             return _record_health(sessions_dir, src, "ok", "dm session valid")
