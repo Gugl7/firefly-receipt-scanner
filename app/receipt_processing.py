@@ -1368,6 +1368,7 @@ async def create_transaction_from_data(
         print(f"Creating split transactions for {len(splits)} splits...")
         created_summaries = []
         errors = []
+        receipt_attached = False
 
         for idx, split in enumerate(splits):
             sp_type = (
@@ -1423,7 +1424,7 @@ async def create_transaction_from_data(
                     )
                     if tx_res and "data" in tx_res:
                         created_summaries.append(f"Transfer to {dest_friend} ({split_amt:.2f})")
-                        if image_bytes:
+                        if image_bytes and not receipt_attached:
                             try:
                                 journal_id = int(
                                     tx_res["data"]["attributes"]["transactions"][0][
@@ -1431,6 +1432,7 @@ async def create_transaction_from_data(
                                     ]
                                 )
                                 attach_image_to_transaction(journal_id, image_bytes, filename)
+                                receipt_attached = True
                             except Exception as e:
                                 print(f"Warning: Failed to attach image to transfer journal: {e}")
                     else:
@@ -1461,7 +1463,7 @@ async def create_transaction_from_data(
                     )
                     if tx_res and "data" in tx_res:
                         created_summaries.append(f"{split_acc} ({split_amt:.2f})")
-                        if image_bytes:
+                        if image_bytes and not receipt_attached:
                             try:
                                 journal_id = int(
                                     tx_res["data"]["attributes"]["transactions"][0][
@@ -1469,6 +1471,7 @@ async def create_transaction_from_data(
                                     ]
                                 )
                                 attach_image_to_transaction(journal_id, image_bytes, filename)
+                                receipt_attached = True
                             except Exception as e:
                                 print(f"Warning: Failed to attach image to split journal: {e}")
                     else:
